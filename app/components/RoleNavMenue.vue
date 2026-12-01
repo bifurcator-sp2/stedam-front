@@ -44,6 +44,7 @@ const navItemsByRoles: Record<string, NavItem[]> = {
   ],
   teacher: [
     { label: 'Курсы',    icon: 'i-lucide-library',          to: '/teacher-courses' },
+    { label: 'Работы учеников',    icon: 'i-lucide-graduation-cap',          to: '/grade' },
     { label: 'Уроки',    icon: 'i-lucide-presentation',     to: '/teacher-lessons' },
     { label: 'Задания',  icon: 'i-lucide-clipboard-check',  to: '/teacher-tests' },
   ],

@@ -47,10 +47,14 @@ const props = withDefaults(defineProps<{
   /**
    * Режим работы:
    * - search — выбор пользователя (как раньше, через v-model);
-   * - list — только список; клик по элементу эмитит user-pressed, выбор не сохраняется.
+   * - list — только список; клик по элементу эмитит user-pressed, выбор не сохраняется;
+   * - select-multiple — список с множественным выбором; клик переключает выбранность,
+   *   состояние сообщается событием users-selected.
    */
-  mode?: 'search' | 'list'
+  mode?: 'search' | 'list' | 'select-multiple'
   placeholder?: string
+  /** Курс, для которого ищем учеников; добавляется к запросу как assign_for_course_id. */
+  assignForCourseId?: number | null
 }>(), {
   roles: () => [],
   relation: undefined,
@@ -58,11 +62,14 @@ const props = withDefaults(defineProps<{
   autoLoad: false,
   mode: 'search',
   placeholder: 'Имя, фамилия, e-mail или ID',
+  assignForCourseId: null,
 })
 
 const emit = defineEmits<{
   /** Клик по пользователю в режиме list (объект целиком). */
   userPressed: [user: UserListItem]
+  /** Изменение множественного выбора в режиме select-multiple (полные объекты). */
+  usersSelected: [users: UserListItem[]]
 }>()
 
 const selected = defineModel<UserListItem | null>({ default: null })
@@ -77,6 +84,41 @@ const page = ref(1)
 const hasMore = ref(false)
 // Справочник ролей (имя -> локализованное название) из последнего ответа
 const rolesByName = ref<Record<string, string>>({})
+
+// Режим множественного выбора включён?
+const isMultiple = computed(() => props.mode === 'select-multiple')
+
+// Множественный выбор — храним полные объекты по id (public) / по id.
+const selectedMap = ref<Map<number, UserListItem>>(new Map())
+const selectedCount = computed(() => selectedMap.value.size)
+
+function isSelected(user: UserListItem): boolean {
+  return selectedMap.value.has(user.id)
+}
+
+function emitSelected() {
+  emit('usersSelected', Array.from(selectedMap.value.values()))
+}
+
+function toggleUser(user: UserListItem) {
+  const map = new Map(selectedMap.value)
+  if (map.has(user.id)) map.delete(user.id)
+  else map.set(user.id, user)
+  selectedMap.value = map
+  emitSelected()
+}
+
+function selectAllLoaded() {
+  const map = new Map(selectedMap.value)
+  for (const user of users.value) map.set(user.id, user)
+  selectedMap.value = map
+  emitSelected()
+}
+
+function clearSelection() {
+  selectedMap.value = new Map()
+  emitSelected()
+}
 
 // Защита от гонок: учитываем только ответ последнего запроса
 let requestSeq = 0
@@ -101,6 +143,9 @@ async function loadUsers(reset = false) {
         counterpart_role: props.counterpartRole || undefined,
         page: page.value,
         per_page: 20,
+        assign_for_course_id: props.assignForCourseId && props.assignForCourseId > 0
+          ? props.assignForCourseId
+          : undefined,
       },
       refresh: true,
     })
@@ -140,8 +185,8 @@ watch(searchInput, (val) => {
   debounceTimer = setTimeout(() => {
     const term = val.trim()
     if (term.length < 3) {
-      // В режиме list сброс поиска возвращает к первой странице списка.
-      if (props.mode === 'list') {
+      // В режиме list/select-multiple сброс поиска возвращает к первой странице списка.
+      if (props.mode === 'list' || isMultiple.value) {
         loadUsers(true)
         return
       }
@@ -184,6 +229,11 @@ function roleLabels(user: UserListItem): string[] {
 }
 
 function selectUser(user: UserListItem) {
+  // В режиме множественного выбора клик переключает выбранность.
+  if (isMultiple.value) {
+    toggleUser(user)
+    return
+  }
   // В режиме list только сообщаем о нажатии, выбор не сохраняем.
   if (props.mode === 'list') {
     emit('userPressed', user)
@@ -201,7 +251,7 @@ onBeforeUnmount(() => {
   <div class="flex flex-col gap-3">
     <!-- Выбранный пользователь -->
     <div
-      v-if="selected && mode !== 'list'"
+      v-if="selected && mode === 'search'"
       class="flex items-center gap-3 rounded-xl border border-[var(--ui-primary,#4f46e5)]/30 bg-[var(--ui-primary,#4f46e5)]/5 p-3"
     >
       <span class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--ui-primary,#4f46e5)]/15 text-sm font-medium text-[var(--ui-primary,#4f46e5)]">
@@ -232,8 +282,8 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- Поиск (в режиме list виден всегда) -->
-    <div v-if="!selected || mode === 'list'" class="relative">
+    <!-- Поиск (в режимах list/select-multiple виден всегда) -->
+    <div v-if="!selected || mode !== 'search'" class="relative">
       <UIcon
         name="i-lucide-search"
         class="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--ui-text-muted,#9ca3af)]"
@@ -256,8 +306,34 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <!-- Массовые действия (режим множественного выбора) -->
+    <div v-if="isMultiple && users.length" class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-1">
+        <UButton
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          icon="i-lucide-check-check"
+          label="Выбрать всех"
+          @click="selectAllLoaded"
+        />
+        <UButton
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          icon="i-lucide-x"
+          label="Снять выделение"
+          :disabled="!selectedCount"
+          @click="clearSelection"
+        />
+      </div>
+      <span v-if="selectedCount" class="shrink-0 text-xs text-[var(--ui-text-muted,#6b7280)]">
+        Выбрано: {{ selectedCount }}
+      </span>
+    </div>
+
     <!-- Список результатов -->
-    <LoadingOverlay v-if="!selected || mode === 'list'" :loading="loading" class="flex flex-col gap-1">
+    <LoadingOverlay v-if="!selected || mode !== 'search'" :loading="loading" class="flex flex-col gap-1">
       <p v-if="error" class="py-4 text-center text-sm text-[var(--ui-color-error,#dc2626)]">
         {{ error }}
       </p>
@@ -271,9 +347,21 @@ onBeforeUnmount(() => {
           v-for="user in users"
           :key="user.id"
           type="button"
-          class="flex w-full items-center gap-3 rounded-xl border border-transparent p-2 text-left transition hover:bg-[var(--ui-bg-elevated,#f9fafb)]"
+          class="flex w-full items-center gap-3 rounded-xl border p-2 text-left transition hover:bg-[var(--ui-bg-elevated,#f9fafb)]"
+          :class="isMultiple && isSelected(user)
+            ? 'border-[var(--ui-primary,#4f46e5)]/40 bg-[var(--ui-primary,#4f46e5)]/5'
+            : 'border-transparent'"
           @click="selectUser(user)"
         >
+          <span
+            v-if="isMultiple"
+            class="flex size-5 shrink-0 items-center justify-center rounded-md border transition"
+            :class="isSelected(user)
+              ? 'border-[var(--ui-primary,#4f46e5)] bg-[var(--ui-primary,#4f46e5)] text-white'
+              : 'border-[var(--ui-border,#d1d5db)] text-transparent'"
+          >
+            <UIcon name="i-lucide-check" class="size-3.5" />
+          </span>
           <span class="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--ui-bg-elevated,#f3f4f6)] text-xs font-medium text-[var(--ui-text-muted,#6b7280)]">
             <img v-if="user.avatar" :src="user.avatar" :alt="displayName(user)" class="size-full object-cover">
             <span v-else>{{ initials(user) }}</span>
@@ -292,7 +380,7 @@ onBeforeUnmount(() => {
               <template v-if="user.country"> · {{ user.country.name }}</template>
             </span>
           </span>
-          <UIcon name="i-lucide-chevron-right" class="size-4 shrink-0 text-[var(--ui-text-muted,#9ca3af)]" />
+          <UIcon v-if="!isMultiple" name="i-lucide-chevron-right" class="size-4 shrink-0 text-[var(--ui-text-muted,#9ca3af)]" />
         </button>
 
         <UButton

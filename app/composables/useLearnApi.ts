@@ -61,6 +61,89 @@ export interface LearnBeginResponse {
   data?: LearnBeginResponse
 }
 
+export type LearnStatus = 'created' | 'scheduled' | 'in_progress' | 'done' | 'pre_graded' | 'graded'
+
+export interface LearnUser {
+  id: number
+  /** Короткое имя (логин) — как отдаёт /teacher/learns. */
+  name?: string | null
+  first_name?: string | null
+  last_name?: string | null
+  middle_name?: string | null
+  full_name?: string | null
+  email?: string | null
+  roles?: string[]
+  [key: string]: unknown
+}
+
+export interface LearnLesson {
+  id: number
+  title?: string | null
+  description?: string | null
+}
+
+/** Узел дерева таксономии (GET /taxonomies/tree). */
+export interface LearnTaxonomyNode {
+  id: number
+  parent_id: number | null
+  title: string | null
+  description?: string | null
+  children: LearnTaxonomyNode[]
+}
+
+/** Прохождение «моих» пользователей (GET /teacher/learns). */
+export interface LearnResource {
+  id: number
+  user_id?: number
+  lesson_id: number
+  /** Название урока (как отдаёт /teacher/learns). */
+  lesson_title?: string | null
+  /** ID узла таксономии, к которому относится урок. */
+  tax_id?: number | null
+  status: LearnStatus
+  /** Дата последней смены статуса. */
+  status_date?: string | null
+  schedule_date?: string | null
+  /** Оценка (ставит проверяющий). */
+  grade?: number | null
+  /** Предварительная оценка. */
+  pre_grade?: number | null
+  graded_by?: number | null
+  complete_date?: string | null
+  archived_at?: string | null
+  created_at?: string | null
+  user?: LearnUser | null
+  lesson?: LearnLesson | null
+  [key: string]: unknown
+}
+
+export interface LearnsPage {
+  data: LearnResource[]
+  meta: {
+    current_page: number
+    per_page: number
+    total?: number
+    last_page?: number
+    has_more_pages: boolean
+    from?: number | null
+    to?: number | null
+  }
+}
+
+/** Фильтры и пагинация списка прохождений (GET /teacher/learns). */
+export interface LearnsQuery {
+  search?: string
+  status?: LearnStatus[]
+  lesson_id?: number
+  /** ISO-8601, начало периода. */
+  date_from?: string
+  /** ISO-8601, конец периода. */
+  date_to?: string
+  include_archived?: boolean
+  page?: number
+  per_page?: number
+}
+
 // "1:1 как отдал сервер": если пришла JSON-строка — храним её как есть,
 // иначе склеиваем в строку через JSON.stringify.
 function serializeSnapshotData(
@@ -250,5 +333,34 @@ export const useLearnApi = () => {
     return dbCache.getAnswers(userId, learnId)
   }
 
-  return { begin, snapshot, saveLearn, markDone, getAnswers }
+  // Список прохождений «моих» пользователей: GET /teacher/learns.
+  // Поиск + фильтры + пагинация. Пустые фильтры в запрос не попадают.
+  async function teacherLearns(
+    query: LearnsQuery = {},
+    options: { refresh?: boolean } = {},
+  ): Promise<LearnsPage> {
+    const statuses = query.status ?? []
+
+    return api.get<LearnsPage>('/teacher/learns', {
+      params: {
+        search: query.search || undefined,
+        'status[]': statuses.length ? statuses : undefined,
+        lesson_id: query.lesson_id,
+        date_from: query.date_from || undefined,
+        date_to: query.date_to || undefined,
+        include_archived: query.include_archived ? 'true' : undefined,
+        page: query.page,
+        per_page: query.per_page,
+      },
+      refresh: options.refresh,
+    })
+  }
+
+  // Дерево таксономии: GET /taxonomies/tree (same endpoint as in LessonsSearch).
+  async function taxonomyTree(): Promise<LearnTaxonomyNode[]> {
+    const res = await api.get<{ data: LearnTaxonomyNode[] }>('/taxonomies/tree', { silent: true })
+    return res.data ?? []
+  }
+
+  return { begin, snapshot, saveLearn, markDone, getAnswers, teacherLearns, taxonomyTree }
 }

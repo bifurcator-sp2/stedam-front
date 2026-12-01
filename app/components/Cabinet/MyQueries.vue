@@ -371,8 +371,8 @@ onBeforeUnmount(() => {
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-x"
-            label="Отмена"
+            icon="i-lucide-arrow-left"
+            label="Назад к заявкам"
             @click="cancelCreating"
           />
         </div>
@@ -520,6 +520,26 @@ onBeforeUnmount(() => {
         :title="selected?.title"
         :description="selected ? 'Найдите и выберите пользователя для заявки' : undefined"
       >
+        <!-- Своя шапка: иконка вызвавшей кнопки слева от заголовка и описания. -->
+        <template #header>
+          <div class="flex items-start gap-2.5">
+            <span
+              v-if="selected"
+              class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-[var(--ui-primary,#4f46e5)]/10 text-[var(--ui-primary,#4f46e5)]"
+            >
+              <UIcon :name="actionIcon(selected)" class="size-6" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <h2 class="text-highlighted font-semibold">
+                {{ selected?.title }}
+              </h2>
+              <p class="mt-1 text-muted text-sm">
+                Найдите и выберите пользователя для заявки
+              </p>
+            </div>
+          </div>
+        </template>
+
         <template #body>
           <CabinetUsersSearch
             v-if="selected"

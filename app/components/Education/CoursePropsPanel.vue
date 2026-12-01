@@ -29,59 +29,92 @@ const toast = useToast()
 // ==================== Назначение ученикам ====================
 
 const assignOpen = ref(false)
-const student = ref<UserListItem | null>(null)
+// Множественный выбор в модалке (CabinetUsersSearch mode="select-multiple").
+const selectedStudents = ref<UserListItem[]>([])
 const assigning = ref(false)
 const assignedStudentIds = ref<Set<number>>(new Set())
 
+const assignmentsRef = ref<{ refresh: () => void } | null>(null)
+
 function openAssignModal() {
-  student.value = null
+  selectedStudents.value = []
   assignOpen.value = true
 }
 
-function isAlreadyAssigned(user: UserListItem | null): boolean {
-  return !!user && assignedStudentIds.value.has(user.id)
+function isAlreadyAssigned(user: UserListItem): boolean {
+  return assignedStudentIds.value.has(user.id)
+}
+
+const pendingStudents = computed(() =>
+  selectedStudents.value.filter(user => !isAlreadyAssigned(user)),
+)
+
+function errorStatus(e: any): number | undefined {
+  return e?.status ?? e?.data?.status
+}
+
+/** Текст ошибки по коду бэкенда (см. /api/courses/{id}/assignments). */
+function assignErrorMessage(e: any): string {
+  const code = e?.data?.error ?? e?.data?.code
+  switch (errorStatus(e)) {
+    case 403:
+      return 'Недостаточно прав для назначения курса'
+    case 404:
+      return code === 'course_not_found' ? 'Курс не найден' : 'Запрос не найден'
+    case 422:
+      return 'Неверный список учеников'
+    case 409:
+      return 'Хотя бы один из выбранных учеников уже назначен на этот курс'
+    default:
+      return e?.data?.message ?? 'Не удалось назначить курс'
+  }
 }
 
 async function submitAssign(close: () => void) {
-  const user = student.value
-  if (!user) return
+  const targets = pendingStudents.value
+  if (!targets.length) return
 
   assigning.value = true
   try {
-    await api.post(
+    const studentIds = targets.map(user => user.id)
+    // Тело: { "students": [42, 43, 44] }
+    // Ответ 201: CourseAssignment[] в порядке students.
+    const created = await api.post<{ student_id?: number }[]>(
       `/courses/${props.course.id}/assignments`,
-      { student_id: user.id },
+      { students: studentIds },
       { silent: true },
     )
-    assignedStudentIds.value.add(user.id)
+
+    // Назначаем все выбранные атомарно; последовательность ответа — в порядке students.
+    const assignedIds = Array.isArray(created) && created.length
+      ? created.map(item => item.student_id).filter((id): id is number => typeof id === 'number')
+      : studentIds
+
+    for (const id of assignedIds) {
+      assignedStudentIds.value.add(id)
+      emit('assign', id)
+    }
 
     toast.add({
       title: 'Курс назначен',
-      description: user.full_name || `Ученик #${user.id}`,
+      description: `Учеников: ${assignedIds.length}`,
       color: 'success',
       icon: 'i-lucide-check',
     })
 
-    emit('assign', user.id)
+    assignmentsRef.value?.refresh()
     close()
   } catch (e: any) {
-    // 409 — ученик уже назначен, это штатная ситуация
-    if (e?.status === 409 || e?.response?.status === 409) {
-      assignedStudentIds.value.add(user.id)
-      toast.add({
-        title: 'Уже назначено',
-        description: 'Этот ученик уже имеет этот курс',
-        color: 'warning',
-        icon: 'i-lucide-triangle-alert',
-      })
-    } else {
-      toast.add({
-        title: 'Не удалось назначить курс',
-        description: e?.data?.message || e?.message || 'Повторите попытку',
-        color: 'error',
-        icon: 'i-lucide-circle-x',
-      })
-    }
+    const status = errorStatus(e)
+    const isConflict = status === 409
+    toast.add({
+      title: isConflict ? 'Часть учеников уже назначена' : 'Не удалось назначить курс',
+      description: isConflict
+        ? 'Назначение отменено: выберите других учеников'
+        : assignErrorMessage(e),
+      color: isConflict ? 'warning' : 'error',
+      icon: isConflict ? 'i-lucide-triangle-alert' : 'i-lucide-circle-x',
+    })
   } finally {
     assigning.value = false
   }
@@ -228,6 +261,13 @@ function formatDate(iso: string | null): string {
           label="Назначить курс ученикам"
           @click="openAssignModal"
         />
+
+        <!-- Назначенные ученики -->
+        <EducationCourseAssigmentsSearch
+          ref="assignmentsRef"
+          :course-id="course.id"
+          :assign-for-course-id="course.id"
+        />
       </div>
     </div>
 
@@ -238,22 +278,31 @@ function formatDate(iso: string | null): string {
       :description="course.title || undefined"
     >
       <template #body>
-        <CabinetUsersSearch v-model="student" :roles="['student']" />
+        <CabinetUsersSearch
+          mode="select-multiple"
+          relation="studentsOfTeacher"
+          :assign-for-course-id="course.id"
+          auto-load
+          @users-selected="selectedStudents = $event"
+        />
 
         <p
-          v-if="isAlreadyAssigned(student)"
+          v-if="selectedStudents.length > 0 && pendingStudents.length < selectedStudents.length"
           class="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
         >
-          Этот ученик уже назначен на курс
+          Уже назначены и будут пропущены: {{ selectedStudents.length - pendingStudents.length }}
         </p>
       </template>
 
       <template #footer="{ close }">
-        <div class="flex w-full justify-end gap-2">
+        <div class="flex w-full items-center justify-end gap-2">
+          <span v-if="pendingStudents.length" class="mr-auto text-xs text-slate-400">
+            К назначению: {{ pendingStudents.length }}
+          </span>
           <UButton color="neutral" variant="ghost" label="Отмена" @click="close" />
           <UButton
             label="Назначить"
-            :disabled="!student || isAlreadyAssigned(student)"
+            :disabled="!pendingStudents.length"
             :loading="assigning"
             @click="submitAssign(close)"
           />

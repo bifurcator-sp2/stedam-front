@@ -18,8 +18,6 @@ interface RelationAccordionItem extends AccordionItem {
   safeDescription: string
   /** Связь — для запроса пользователей в UsersSearch. */
   relation: string
-  /** Роль второй стороны связи — для UsersSearch. */
-  counterpartRole: string
   /** Можно ли управлять этой связью (иначе поиск не показываем). */
   available: boolean
 }
@@ -48,7 +46,6 @@ const items = computed<RelationAccordionItem[]>(() => {
     count: item.count,
     safeDescription: DOMPurify.sanitize(item.description),
     relation: item.relation,
-    counterpartRole: item.counterpart_role,
     available: item.available,
   }))
 })
@@ -86,7 +83,6 @@ const items = computed<RelationAccordionItem[]>(() => {
           mode="list"
           auto-load
           :relation="item.relation"
-          :counterpart-role="item.counterpartRole"
         />
       </template>
     </UAccordion>
