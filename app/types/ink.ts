@@ -41,3 +41,21 @@ export interface InkDocument {
   /** Реальная ширина доски на момент сохранения (px) — пишется рядом со strokes в ответе. */
   whiteboard_width?: number | null
 }
+
+/**
+ * Блок штриха из серверного ответа testsWithAnswers.student_answer.strokeBlocks:
+ * points — последовательность точек пера (открытая полилиния, как у штриха ученика).
+ */
+export interface InkStrokeBlock {
+  points: InkPoint[]
+}
+
+/**
+ * Ответ ученика из серверного testsWithAnswers.student_answer.
+ * Может прийти готовым InkDocument (со strokes) или набором strokeBlocks,
+ * которые нужно развернуть в штрихи на клиенте.
+ */
+export interface InkStudentAnswer extends Partial<Omit<InkDocument, 'strokes'>> {
+  strokes?: InkStroke[]
+  strokeBlocks?: InkStrokeBlock[]
+}

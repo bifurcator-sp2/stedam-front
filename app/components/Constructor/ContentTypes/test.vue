@@ -35,6 +35,9 @@ const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
 // Режим прохождения: доску ответа можно растянуть по высоте (ручка Whiteboard).
 const isLearner = computed(() => lessonMode.value === 'learn')
 
+// Проверяющий (GradeRender): показываем эталонное решение вне редактора.
+const showSolutions = inject<Ref<boolean>>('show-solutions', ref(false))
+
 // ==================== Реестр белых досок ====================
 // Доска регистрируется в реестре урока, чтобы LearnProcessor мог собрать
 // штрихи всех досок в порядке блоков.
@@ -128,6 +131,11 @@ const effectiveEthalonNode = computed<SettingNode | null>(() => {
     default: randomTaskSolution.value as string,
   }
 })
+
+// Эталон показываем в редакторе (canEdit) или проверяющему (show-solutions).
+const showEthalon = computed(() => canEdit.value || showSolutions.value)
+// Вне редактора эталон всегда только для чтения.
+const ethalonReadOnly = computed(() => canEdit.value || showSolutions.value)
 
 // ==================== Layout (Корневой уровень) ====================
 
@@ -449,7 +457,7 @@ function onUpdateChildNode(updatedNode: SettingNode) {
     <div class="min-w-0 flex flex-col gap-6" :style="{ width: blockWidth }">
 
       <!-- Эталонный ответ -->
-      <div v-if="canEdit && effectiveEthalonNode" class="ethalon-wrapper flex flex-col gap-2">
+      <div v-if="showEthalon && effectiveEthalonNode" class="ethalon-wrapper flex flex-col gap-2">
         <div class="flex items-center gap-2 pl-1">
           <div class="w-1.5 h-1.5 rounded-full bg-success"></div>
           <span class="text-[12px] font-bold uppercase tracking-widest text-success">Эталонный ответ</span>
@@ -469,8 +477,9 @@ function onUpdateChildNode(updatedNode: SettingNode) {
           :node="effectiveEthalonNode"
           :settings="settings"
           :style-path="undefined"
-          :editable="canEdit && !hasRandomSolution"
-          class="border-2 border-success/30 bg-success/5 rounded-lg shadow-sm p-3 min-h-[16rem] focus:outline-none"
+          :editable="ethalonReadOnly && !hasRandomSolution"
+          class="border-2 border-success/30 bg-success/5 rounded-lg shadow-sm p-3 focus:outline-none"
+          :class="canEdit ? 'min-h-[16rem]' : ''"
           @update="onUpdateChildNode"
         />
       </div>
@@ -548,5 +557,10 @@ function onUpdateChildNode(updatedNode: SettingNode) {
 :deep(.ethalon-wrapper .prose) {
   column-count: 1 !important;
   height: 100%;
+}
+/* Вне редактора эталон не должен растягиваться по высоте. */
+:deep(.ethalon-wrapper .ProseP) {
+  min-height: 0;
+  height: auto;
 }
 </style>

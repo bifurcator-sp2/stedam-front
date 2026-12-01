@@ -1,7 +1,7 @@
 // app/composables/useLearnApi.ts
 
 import type { LessonTypeOption } from '~/types/lesson'
-import type { InkDocument } from '~/types/ink'
+import type { InkDocument, InkStudentAnswer } from '~/types/ink'
 import type { LearnRecord } from '~/composables/useLearnDBcache'
 
 export interface LearnSnapshotNode {
@@ -9,6 +9,18 @@ export interface LearnSnapshotNode {
   default?: unknown
   public?: boolean
   children?: LearnSnapshotNode[]
+}
+
+/**
+ * Задание с ответом ученика в ответе GET /learns/{id}.
+ * task — текст задания, solution — эталонное решение, student_answer — чернила ученика.
+ */
+export interface LearnTestWithAnswer {
+  order: number
+  complexity: number | null
+  task: string | null
+  solution: string | null
+  student_answer: InkStudentAnswer | null
 }
 
 export interface LearnSnapshotBlock {
@@ -19,6 +31,8 @@ export interface LearnSnapshotBlock {
   resolver_path: string | null
   complexity: number | null
   settings: LearnSnapshotNode | LearnSnapshotNode[] | null
+  /** Для блоков-заданий — задание, эталон и ответ ученика. */
+  testsWithAnswers?: LearnTestWithAnswer[]
 }
 
 export interface LearnSnapshotData {
@@ -114,6 +128,10 @@ export interface LearnResource {
   created_at?: string | null
   user?: LearnUser | null
   lesson?: LearnLesson | null
+  /** Снимок урока (GET /learns/{id}) — объект или JSON-строка. */
+  lesson_snapshot?: LearnSnapshotData | string | null
+  /** Справочник типов уроков (GET /learns/{id}). */
+  lesson_types?: LessonTypeOption[]
   [key: string]: unknown
 }
 

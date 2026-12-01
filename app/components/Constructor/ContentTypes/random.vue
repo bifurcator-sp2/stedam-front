@@ -276,11 +276,15 @@ const effectiveQuestion = computed(() => {
   return ''
 })
 
+// В `body` prepared=true: условие идёт в Htmltext (нужны KaTeX-разметка и **bold**).
+// В `form` (превью) условие рендерит TextNode, который сам ждёт сырой Markdown/LaTeX.
 const questionNode = computed<SettingNode>(() => ({
   key: 'random_question',
   label: 'Условие',
   type: 'string',
-  default: prepareTextForHtmltext(effectiveQuestion.value)
+  default: props.mode === 'body'
+    ? prepareTextForHtmltext(effectiveQuestion.value)
+    : effectiveQuestion.value
 }))
 
 // ═══════════════════════════════════════════════════════════════════════

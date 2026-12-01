@@ -1,31 +1,27 @@
 <!-- app/components/Education/GradeRender.vue -->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, provide, watch } from 'vue'
 import type { LessonTypeOption } from '~/types/lesson'
 import type { SettingNode } from '~/utils/constructors'
+import type { InkDocument, InkStroke, InkStudentAnswer } from '~/types/ink'
 import type {
+  LearnResource,
+  LearnTestWithAnswer,
   LearnSnapshotBlock,
   LearnSnapshotData,
   LearnUser,
 } from '~/composables/useLearnApi'
+import { provideLessonWhiteboards } from '~/composables/useLessonWhiteboards'
 import TaxonomyBreadcrumbs from '~/components/Education/TaxonomyBreadcrumbs.vue'
 import ConstructorBlockRenderer from '~/components/Constructor/BlockRenderer.vue'
 
-// Ответ GET /learns/{id} — всё, что нужно шапке и блокам.
-interface LearnDetail {
-  id: number
-  user_id: number
-  user: LearnUser | null
-  status: string
-  lesson_snapshot: LearnSnapshotData | string
-  lesson_types: LessonTypeOption[]
-}
-
 const props = defineProps<{ data: unknown }>()
+
+const learn = computed<LearnResource>(() => props.data as LearnResource)
 
 // ==================== Шапка ====================
 
-const learn = computed<LearnDetail>(() => props.data as LearnDetail)
+const lessonTypes = computed<LessonTypeOption[]>(() => learn.value?.lesson_types ?? [])
 
 // Снапшот может прийти строкой (json_decode на бэке не удался) — разбираем.
 const snapshot = computed<LearnSnapshotData | null>(() => {
@@ -38,14 +34,14 @@ const snapshot = computed<LearnSnapshotData | null>(() => {
       return null
     }
   }
-  return raw
+  return raw as LearnSnapshotData
 })
 
 // Тип урока: lesson_snapshot.type — это code, ищем его в lesson_types.
 const lessonType = computed(() => {
   const code = snapshot.value?.type
   if (!code) return null
-  return learn.value.lesson_types?.find(t => t.code === code) ?? null
+  return lessonTypes.value.find(t => t.code === code) ?? null
 })
 
 const lessonTypeTitle = computed<string | null>(() => {
@@ -54,7 +50,6 @@ const lessonTypeTitle = computed<string | null>(() => {
   return lessonType.value?.title ?? code
 })
 
-// Цвет типа урока — из справочника (LessonTypeOption.color) через lessonTypePalette.
 const lessonTypeStyle = computed(() => {
   const palette = lessonTypePalette(lessonType.value)
   if (!palette) return undefined
@@ -74,7 +69,7 @@ const description = computed<string | null>(() => {
   return raw?.description ?? null
 })
 
-// Имя ученика для UserInfoLink: user.name → full_name → ФИО → логин.
+// Имя ученика: user.name → full_name → ФИО → логин.
 function userFullName(user?: LearnUser | null): string {
   if (!user) return ''
   return user.name
@@ -83,22 +78,28 @@ function userFullName(user?: LearnUser | null): string {
     || ''
 }
 
-// UserInfoLink ждёт user.name и `$user` в тексте.
 const userForLink = computed(() => {
   const user = learn.value.user
   if (!user) return null
   return { ...user, name: userFullName(user) }
 })
 
-// ==================== Блоки урока ====================
+// ==================== Провайды для блоков ====================
 
 // Режим «learn» на всех вложенных блоках: без редактирования и панелей действий.
 provide('lesson-mode', computed(() => 'learn' as const))
+// Проверяющему показываем эталонное решение в блоках-заданиях.
+provide('show-solutions', computed(() => true))
+provide('lesson-taxonomy-ids', computed(() => snapshot.value?.taxonomy_ids ?? []))
+provide('task-complexity', computed(() => snapshot.value?.complexity ?? null))
+
+// Реестр белых досок: test.vue регистрирует свои доски, а мы раздаём им
+// ответы ученика (порядок = порядок блоков), как делал бы ConstructorLesson.
+const whiteboards = provideLessonWhiteboards()
 
 const runtimeConfig = useRuntimeConfig()
 
-// Origin бэкенда: относительные '/storage/...' из снапшота приводим к нему,
-// чтобы изображения грузились с того же хоста, что и API.
+// Origin бэкенда: относительные '/storage/...' из снапшота приводим к нему.
 const storageOrigin = computed(() => {
   const base = runtimeConfig.public.apiBase as string
   const baseUrl = import.meta.client
@@ -125,37 +126,221 @@ function withStorageOrigin<T>(value: T, origin: string): T {
   return value
 }
 
+// ==================== Задания с ответами ====================
+
+// Список заданий с ответами из корня ответа GET /learns/{id}.
+const testsWithAnswers = computed<LearnTestWithAnswer[]>(() => {
+  const list = (learn.value as { testsWithAnswers?: LearnTestWithAnswer[] }).testsWithAnswers
+  return Array.isArray(list) ? list : []
+})
+
+// Прямые дети корневого узла блока (после нормализации к массиву).
+function settingsRoots(raw: LearnSnapshotBlock['settings']): SettingNode[] {
+  if (!raw) return []
+  return Array.isArray(raw) ? raw : [raw]
+}
+
+// Блок-задание: процедурная задача или наличие test/testLabel-узла в настройках.
+function isTestBlock(b: LearnSnapshotBlock): boolean {
+  if (b.is_proc) return true
+  return settingsRoots(b.settings).some(
+    root => root.children?.some(c => c.key === 'testLabel' || c.key === 'test') ?? false
+  )
+}
+
+// Рекурсивно заменяет default узлов с указанными ключами (testLabel, ethalon).
+function withNodeText(node: SettingNode, replacements: Record<string, string | null>): SettingNode {
+  const replacement = node.key in replacements ? replacements[node.key] : undefined
+  const base = replacement != null ? { ...node, default: replacement } : node
+  if (!base.children?.length) return base
+  return {
+    ...base,
+    children: base.children.map(c => withNodeText(c, replacements)),
+  }
+}
+
+// Эталон (solution) приходит Markdown + LaTeX-делимитеры. text.vue → TextNode
+// рендерит через useFormula, который понимает только $...$ / $$...$$.
+// Приводим к его формату: **bold** → <strong>, \[...\] → $$...$$, \(...\) → $...$.
+// Делаем это только если разметка ещё «сырая» (есть \[ или \( или **); если
+// бэкенд когда-нибудь начнёт отдавать уже подготовленный HTML — не трогаем.
+function prepareEthalonHtml(text: string | null): string | null {
+  if (!text) return text
+
+  const hasRawLatex = /\\\[|\\\(/.test(text)
+  const hasMarkdownBold = /\*\*/.test(text)
+  if (!hasRawLatex && !hasMarkdownBold) return text
+
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, latex) => `$$${latex}$$`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, latex) => `$${latex}$`)
+}
+
+// Задание процедурного блока (is_proc): условие живёт в узле random (key === 'random'),
+// random.vue берёт его из default, а params.task — сгенерированная задача. При
+// проверке подставляем task и туда, и туда: иначе блок «Задание» не отрисуется.
+function withRandomTask(node: SettingNode, task: string | null): SettingNode {
+  if (!task) return node
+  const base: SettingNode = node.key === 'random'
+    ? {
+        ...node,
+        default: task,
+        params: {
+          ...(node.params ?? {}),
+          task: { ...((node.params?.task as Record<string, unknown> | undefined) ?? {}), question: task },
+        },
+      }
+    : node
+  if (!base.children?.length) return base
+  return {
+    ...base,
+    children: base.children.map(c => withRandomTask(c, task)),
+  }
+}
+
+// ==================== Блоки ====================
+
 interface RenderBlock extends LearnSnapshotBlock {
   // BlockRenderer работает с моделью SettingNode[].
   settings: SettingNode[]
   isTest: boolean
+  // localId для реестра белых досок (порядок блоков = порядок ответов).
+  localId: string
+}
+
+// Отсортированные блоки снапшота — порядок, в котором они отрисовываются.
+const sortedBlocks = computed<LearnSnapshotBlock[]>(() =>
+  (snapshot.value?.blocks ?? [])
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+)
+
+// Задание для конкретного блока-задания. Сначала ищем по order (order теста =
+// order блока), иначе — позиционно: i-й блок-задание ← i-й элемент testsWithAnswers.
+function testForBlock(block: LearnSnapshotBlock, testIndex: number): LearnTestWithAnswer | undefined {
+  const list = testsWithAnswers.value
+  const byOrder = list.find(t => Number(t.order) === Number(block.order))
+  return byOrder ?? list[testIndex]
 }
 
 // Блоки снапшота по порядку, с путями к файлам на origin бэкенда.
-// isTest повторяет логику LearnProcessor: is_proc или наличие test-узла в настройках.
+// В узлы testLabel/ethalon подставляем задание и эталон из testsWithAnswers.
 const blocks = computed<RenderBlock[]>(() => {
   const data = snapshot.value
   if (!data) return []
   const origin = storageOrigin.value
 
-  return (data.blocks ?? [])
-    .slice()
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-    .map(b => {
-      const settings = withStorageOrigin(b.settings as SettingNode | null, origin)
-      const node = settings && !Array.isArray(settings) ? settings : null
-      const hasTestNode = node?.children?.some(
-        c => c.key === 'testLabel' || c.key === 'test'
-      ) ?? false
+  let testIndex = 0
 
-      return {
-        ...b,
-        // Одиночный корневой узел оборачиваем в массив — модель BlockRenderer.
-        settings: Array.isArray(settings) ? settings : (settings ? [settings] : []),
-        isTest: b.is_proc || hasTestNode,
+  return sortedBlocks.value.map((b, index) => {
+    const isTest = isTestBlock(b)
+    const test = isTest ? testForBlock(b, testIndex) : undefined
+    if (isTest) testIndex++
+
+    const withOrigin = withStorageOrigin(b.settings as SettingNode | SettingNode[] | null, origin)
+    let settings: SettingNode[] = Array.isArray(withOrigin)
+      ? withOrigin
+      : (withOrigin ? [withOrigin] : [])
+
+    if (test) {
+      // Процедурная задача: условие рендерит random.vue из узла random, поэтому
+      // testLabel (сырой текст без формул) скрываем — иначе задание задваивается.
+      const replacements: Record<string, string | null> = {
+        testLabel: b.is_proc ? '' : (test.task ?? null),
+        ethalon: prepareEthalonHtml(test.solution ?? null),
       }
-    })
+      settings = settings.map(root => withNodeText(root, replacements))
+      // Процедурная задача: условие рендерит random.vue из узла random.
+      if (b.is_proc && test.task) {
+        settings = settings.map(root => withRandomTask(root, test.task))
+      }
+    }
+
+    return {
+      ...b,
+      settings,
+      isTest,
+      localId: `grade-${index}`,
+    }
+  })
 })
+
+// ==================== Ответы ученика (чернила) ====================
+
+let strokeSeq = 0
+
+// Приводит student_answer к объекту (может прийти JSON-строкой).
+function parseStudentAnswer(raw: unknown): InkStudentAnswer | null {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as InkStudentAnswer
+    } catch {
+      return null
+    }
+  }
+  return raw as InkStudentAnswer
+}
+
+// Один блок strokeBlocks → штрих. points — последовательность точек пера
+// (открытая полилиния, как у штриха самого ученика): НЕ замыкаем контур и не
+// достраиваем углы, иначе начало и конец штриха соединяются прямой линией.
+function strokeFromBlock(block: { points?: { x: number; y: number; pressure?: number }[] }): InkStroke | null {
+  const pts = (block.points ?? []).filter(p => Number.isFinite(p?.x) && Number.isFinite(p?.y))
+  if (pts.length < 2) return null
+
+  return {
+    id: `grade-stroke-${strokeSeq++}`,
+    startedAt: new Date(0).toISOString(),
+    color: '#000000',
+    size: 3,
+    eraser: false,
+    points: pts.map(p => ({ x: p.x, y: p.y, pressure: p.pressure ?? 0.5 })),
+  }
+}
+
+// Готовые штрихи, если пришли; иначе — штрихи из strokeBlocks.
+function strokesFromStudentAnswer(answer: InkStudentAnswer | null): InkStroke[] {
+  if (!answer) return []
+  if (Array.isArray(answer.strokes) && answer.strokes.length) return answer.strokes
+
+  const blocks = answer.strokeBlocks ?? []
+  const strokes: InkStroke[] = []
+  for (const block of blocks) {
+    const stroke = strokeFromBlock(block)
+    if (stroke) strokes.push(stroke)
+  }
+  return strokes
+}
+
+function toInkDocument(raw: unknown): InkDocument {
+  const answer = parseStudentAnswer(raw)
+  const doc: InkDocument = { version: 1, strokes: strokesFromStudentAnswer(answer) }
+  if (answer?.answer_size != null) doc.answer_size = answer.answer_size
+  if (answer?.margin_size != null) doc.margin_size = answer.margin_size
+  if (answer?.whiteboard_width != null) doc.whiteboard_width = answer.whiteboard_width
+  if (answer?.whiteboard_height != null) doc.whiteboard_height = answer.whiteboard_height
+  return doc
+}
+
+// Ответы в порядке досок. Реестр сопоставляет ответы доскам по индексу в
+// getWhiteboards(), где присутствуют ТОЛЬКО блоки-задания (их доски), а не все
+// блоки урока. Поэтому берём ответы лишь блоков-заданий в порядке следования —
+// индексы совпадут с порядком регистрации досок.
+const answers = computed<InkDocument[]>(() => {
+  const testBlocks = sortedBlocks.value.filter(isTestBlock)
+  return testBlocks.map((b, i) => {
+    const test = testForBlock(b, i)
+    return toInkDocument(test?.student_answer ?? null)
+  })
+})
+
+// Доски регистрируются в реестре асинхронно (после монтирования test.vue),
+// поэтому ответы раздаём и сразу, и на каждое изменение (как ConstructorLesson:
+// setAnswers применяет документ к уже зарегистрированным доскам, а доски,
+// зарегистрированные позже, получают свой документ при регистрации).
+watch(answers, list => whiteboards.setAnswers(list ?? []), { immediate: true })
 </script>
 
 <template>
@@ -199,15 +384,16 @@ const blocks = computed<RenderBlock[]>(() => {
     </p>
   </header>
 
-  <!-- Блоки урока из снапшота, по порядку. Режим только просмотра обеспечивает
-       provide('lesson-mode', 'learn') на странице. -->
+  <!-- Последовательность блоков урока из снапшота, по порядку.
+       Режим только просмотра обеспечивает provide('lesson-mode', 'learn'). -->
   <div class="mt-4 flex flex-col gap-4">
     <ConstructorBlockRenderer
       v-for="block in blocks"
-      :key="block.id"
+      :key="block.localId"
       :code="block.code"
       :id="block.id"
       :is-test="block.isTest"
+      :block-local-id="block.localId"
       mode="body"
       model-name="lesson_blocks"
       :allow-drag-and-drop="false"

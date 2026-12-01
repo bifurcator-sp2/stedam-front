@@ -17,6 +17,14 @@ interface InkSettings {
   maxPressureWidth?: number
   smoothingEnabled?: boolean
   stabilizer?: number
+  /** Вытянутость пятна: расстояние между фокусами 2c, px (0 — круг). */
+  focal?: number
+  /** Угол наклона пятна, градусы (0–180). */
+  penAngle?: number
+  /** Учитывать наклон пера (tiltX/tiltY): раскрывает пятно и доворачивает угол. */
+  tiltEnabled?: boolean
+  /** Жёсткость краёв пятна, % (100 — чёткий край, меньше — мягкое гало). */
+  hardness?: number
 }
 
 const INK_DEFAULTS: Required<InkSettings> = {
@@ -31,6 +39,10 @@ const INK_DEFAULTS: Required<InkSettings> = {
   maxPressureWidth: 2,
   smoothingEnabled: true,
   stabilizer: 0,
+  focal: 0,
+  penAngle: 0,
+  tiltEnabled: false,
+  hardness: 100,
 }
 
 const props = withDefaults(defineProps<{
@@ -138,6 +150,10 @@ const minPressureWidth = computed(() => effectiveSettings.value.minPressureWidth
 const maxPressureWidth = computed(() => effectiveSettings.value.maxPressureWidth)
 const smoothingEnabled = computed(() => effectiveSettings.value.smoothingEnabled)
 const stabilizerStrength = computed(() => effectiveSettings.value.stabilizer)
+const penFocal = computed(() => effectiveSettings.value.focal)
+const penAngle = computed(() => effectiveSettings.value.penAngle)
+const tiltEnabled = computed(() => effectiveSettings.value.tiltEnabled)
+const penHardness = computed(() => effectiveSettings.value.hardness)
 
 const currentBg = computed(() => effectiveSettings.value.bg)
 const bgOpacity = computed(() => effectiveSettings.value.bgOpacity)
@@ -193,6 +209,10 @@ interface StrokePoint {
   y: number
   pressure: number
   isPen: boolean
+  /** Наклон пера по X (градусы, −90..90); 0 — стилус вертикально. */
+  tiltX: number
+  /** Наклон пера по Y (градусы, −90..90). */
+  tiltY: number
 }
 
 interface Stroke {
@@ -207,6 +227,14 @@ interface Stroke {
   minPw: number
   maxPw: number
   stabilizer: number
+  /** Вытянутость пятна (2c) штриха, px. */
+  focal: number
+  /** Угол пятна, градусы. */
+  penAngle: number
+  /** Учитывать наклон пера при рендере пятна. */
+  useTilt: boolean
+  /** Жёсткость краёв пятна, %. */
+  hardness: number
 }
 
 // ==================== Сериализация (JSON ↔ модель) ====================
@@ -252,6 +280,9 @@ function deserializeStroke(input: InkStroke, settings: Required<InkSettings>): S
       y: p.y,
       pressure: Number.isFinite(p.pressure) ? p.pressure : 0.5,
       isPen: hasPressure,
+      // Наклон в JSON не сохраняем — восстанавливаем как вертикальное перо.
+      tiltX: 0,
+      tiltY: 0,
     }))
 
   return {
@@ -266,6 +297,10 @@ function deserializeStroke(input: InkStroke, settings: Required<InkSettings>): S
     minPw: settings.minPressureWidth,
     maxPw: settings.maxPressureWidth,
     stabilizer: 0, // стабилизатор — только для живого ввода
+    focal: settings.focal,
+    penAngle: settings.penAngle,
+    useTilt: settings.tiltEnabled,
+    hardness: settings.hardness,
   }
 }
 
@@ -296,7 +331,6 @@ let dpr = 1
 
 let drawing = false
 let currentStroke: Stroke | null = null
-let lastMid: { x: number; y: number } | null = null
 let currentPointerId: number | null = null
 let currentIsErasing = false
 let stabilizerState: { x: number; y: number } | null = null
@@ -331,17 +365,54 @@ function setInteraction(active: boolean) {
   emit('interaction', active)
 }
 
-// ==================== Геометрия и ширина ====================
-function midpoint(a: StrokePoint, b: StrokePoint) {
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+// ==================== Эллипсное перо (порт pen.js) ====================
+// Штрих строится «пятнами»-эллипсами: радиус R, фокусы (focal), угол, давление,
+// наклон (tilt), жёсткость краёв (halo + ядро). Точки вдоль сегмента рисуются
+// перекрывающимися штампами ctx.ellipse — так линия остаётся сплошной.
+
+// Параметры пятна для точки штриха: давление растит R, наклон раскрывает фокус
+// и доворачивает угол (px → эллипс превращается в «линию»).
+interface InkStamp {
+  x: number
+  y: number
+  rx: number
+  ry: number
+  rot: number
 }
 
-function segmentWidth(pt: StrokePoint, stroke: Stroke): number {
-  if (stroke.eraser || !pt.isPen || !stroke.usePressure) return stroke.size
+// Базовая полуось пятна (R). penSize задаёт толщину, давление добавляет масштаб
+// в диапазоне minPw..maxPw (в базовом penSize интерфейса не учитываем наклон).
+function baseRadius(stroke: Stroke, pt: StrokePoint): number {
+  const half = stroke.size / 2
+  if (stroke.eraser || !pt.isPen || !stroke.usePressure) return half
   const p = Math.max(0, Math.min(1, pt.pressure ?? 0.5))
   const lo = Math.min(stroke.minPw, stroke.maxPw)
   const hi = Math.max(stroke.minPw, stroke.maxPw)
-  return Math.max(0.5, stroke.size * (lo + p * (hi - lo)))
+  return Math.max(0.1, half * (lo + p * (hi - lo)))
+}
+
+function inkPointFor(stroke: Stroke, pt: StrokePoint): InkStamp {
+  const R = baseRadius(stroke, pt)
+  const halfC = Math.min(stroke.focal, 2 * R) / 2
+  let c = halfC
+  let rot = (stroke.penAngle * Math.PI) / 180
+  if (stroke.useTilt) {
+    const tx = pt.tiltX || 0
+    const ty = pt.tiltY || 0
+    const mag = Math.min(1, Math.hypot(tx, ty) / 90) // 0 — стилус вертикально
+    if (mag > 0.02) {
+      c = Math.min(c + mag * (R - 0.1), Math.max(0.1, R - 0.1)) // наклон → к «линии»
+      rot += Math.atan2(tx, -ty) // азимут наклона
+    }
+  }
+  // радиус по малой полуоси = sqrt(R² − c²); нулевой/мнимый → тонкая линия.
+  const rySq = R * R - c * c
+  return { x: pt.x, y: pt.y, rx: R, ry: rySq > 0.01 ? Math.sqrt(rySq) : 0.1, rot }
+}
+
+// Толщина штриха в точке (в px-диаметре) — для hit-test, стирания, bbox.
+function segmentWidth(pt: StrokePoint, stroke: Stroke): number {
+  return baseRadius(stroke, pt) * 2
 }
 
 function setStrokeStyle(stroke: Stroke) {
@@ -357,13 +428,79 @@ function setStrokeStyle(stroke: Stroke) {
   }
 }
 
-function drawDot(pt: StrokePoint, stroke: Stroke) {
+// Один штамп-эллипс: ядро (чёткий край) + мягкое гало при низкой жёсткости.
+function stampEllipse(stroke: Stroke, s: InkStamp) {
   if (!ctx) return
-  setStrokeStyle(stroke)
-  const w = segmentWidth(pt, stroke)
+  const rx = Math.max(s.rx, 0.1)
+  const ry = Math.max(s.ry, 0.1)
+  const soft = (100 - stroke.hardness) / 100
+  ctx.save()
+  ctx.translate(s.x, s.y)
+  ctx.rotate(s.rot)
+  if (soft > 0 && !stroke.eraser) {
+    // Мягкое гало: прозрачная заливка + тень → размытый край (как в pen.js).
+    ctx.shadowColor = stroke.color
+    ctx.shadowBlur = soft * Math.max(rx, ry)
+    ctx.fillStyle = hexToRgba(stroke.color, 0)
+    ctx.beginPath()
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  // Ядро: при hardness=100 заполняет весь эллипс, при малой — только центр.
+  const core = 0.35 + 0.65 * (stroke.hardness / 100)
+  ctx.shadowBlur = 0
+  ctx.fillStyle = stroke.eraser ? '#000' : stroke.color
   ctx.beginPath()
-  ctx.arc(pt.x, pt.y, w / 2, 0, Math.PI * 2)
+  ctx.ellipse(0, 0, rx * core, ry * core, 0, 0, Math.PI * 2)
   ctx.fill()
+  ctx.restore()
+}
+
+// Кратчайший доворот угла (350°→10° не должно разворачивать через 180°).
+function lerpAngle(u: number, v: number, t: number): number {
+  let d = v - u
+  while (d > Math.PI) d -= 2 * Math.PI
+  while (d < -Math.PI) d += 2 * Math.PI
+  return u + d * t
+}
+
+// Сегмент (a, b]: пятна между точками. Пятно в a считается уже нарисованным —
+// chained-вызовы дают тот же растр, что и полный drawStroke по штриху.
+function stampSegment(stroke: Stroke, a: InkStamp, b: InkStamp) {
+  if (!ctx) return
+  const dist = Math.hypot(b.x - a.x, b.y - a.y)
+  // Шаг ≤ 0.4·малой полуоси; пол 0.2 px держит линию сплошной у тонкого пера.
+  const step = Math.max(0.2, Math.min(a.ry, b.ry) * 0.4)
+  const n = Math.max(1, Math.ceil(dist / step))
+  for (let k = 1; k <= n; k++) {
+    const t = k / n
+    stampEllipse(stroke, {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      rx: a.rx + (b.rx - a.rx) * t,
+      ry: a.ry + (b.ry - a.ry) * t,
+      rot: lerpAngle(a.rot, b.rot, t),
+    })
+  }
+}
+
+// Штрих целиком пятнами-эллипсами. Точки уже сглажены при сборе.
+function drawStrokeEllipses(stroke: Stroke, pts: StrokePoint[]) {
+  if (!ctx || pts.length === 0) return
+  let last = inkPointFor(stroke, pts[0]!)
+  stampEllipse(stroke, last)
+  for (let i = 1; i < pts.length; i++) {
+    const b = inkPointFor(stroke, pts[i]!)
+    stampSegment(stroke, last, b)
+    last = b
+  }
+}
+
+function hexToRgba(hex: string, a: number): string {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(hex)
+  if (!m) return `rgba(0,0,0,${a})`
+  const n = parseInt(m[1]!, 16)
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
 }
 
 // ==================== Стабилизатор (EMA) ====================
@@ -377,7 +514,7 @@ function applyStabilizer(raw: StrokePoint, strength: number): StrokePoint {
   const x = stabilizerState.x + (raw.x - stabilizerState.x) * alpha
   const y = stabilizerState.y + (raw.y - stabilizerState.y) * alpha
   stabilizerState = { x, y }
-  return { x, y, pressure: raw.pressure, isPen: raw.isPen }
+  return { x, y, pressure: raw.pressure, isPen: raw.isPen, tiltX: raw.tiltX, tiltY: raw.tiltY }
 }
 
 // ==================== Автоувеличение высоты по завершении штриха ====================
@@ -411,128 +548,50 @@ function growHeightIfNeeded() {
   emit('resize', height + AUTO_GROW_STEP)
 }
 
-// ==================== Инкрементальное рисование ====================
+// ==================== Инкрементальное рисование (пятна) ====================
+// Последний нарисованный штамп текущего штриха и индекс опорной точки, до
+// которого он дорисован: на каждом pointermove дорисовываем только новые пятна.
+let lastInk: InkStamp | null = null
+let paintedIdx = 0
+
 function drawCurrentSegment() {
-  if (!ctx || !currentStroke || !lastMid) return
+  if (!ctx || !currentStroke) return
   const pts = currentStroke.points
   setStrokeStyle(currentStroke)
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-
-  if (!currentStroke.smooth) {
-    if (pts.length < 2) return
-    const prev = pts[pts.length - 2]!
-    const curr = pts[pts.length - 1]!
-    ctx.lineWidth = segmentWidth(curr, currentStroke)
-    ctx.beginPath()
-    ctx.moveTo(prev.x, prev.y)
-    ctx.lineTo(curr.x, curr.y)
-    ctx.stroke()
-    lastMid = { x: curr.x, y: curr.y }
+  if (!lastInk) {
+    lastInk = inkPointFor(currentStroke, pts[0]!)
+    paintedIdx = 0
+    stampEllipse(currentStroke, lastInk)
     return
   }
-
-  if (pts.length === 2) {
-    const mid = midpoint(pts[0]!, pts[1]!)
-    ctx.lineWidth = segmentWidth(pts[0]!, currentStroke)
-    ctx.beginPath()
-    ctx.moveTo(lastMid.x, lastMid.y)
-    ctx.lineTo(mid.x, mid.y)
-    ctx.stroke()
-    lastMid = mid
-    return
-  }
-
-  if (pts.length >= 3) {
-    const prev = pts[pts.length - 2]!
-    const curr = pts[pts.length - 1]!
-    const mid = midpoint(prev, curr)
-    ctx.lineWidth = segmentWidth(curr, currentStroke)
-    ctx.beginPath()
-    ctx.moveTo(lastMid.x, lastMid.y)
-    ctx.quadraticCurveTo(prev.x, prev.y, mid.x, mid.y)
-    ctx.stroke()
-    lastMid = mid
+  while (paintedIdx + 1 < pts.length) {
+    const b = inkPointFor(currentStroke, pts[paintedIdx + 1]!)
+    stampSegment(currentStroke, lastInk, b)
+    lastInk = b
+    paintedIdx++
   }
 }
 
 function finishStroke() {
-  if (!ctx || !currentStroke) return
-  const pts = currentStroke.points
-  if (pts.length >= 2 && lastMid && currentStroke.smooth) {
-    const last = pts[pts.length - 1]!
-    setStrokeStyle(currentStroke)
-    ctx.lineWidth = segmentWidth(last, currentStroke)
-    ctx.beginPath()
-    ctx.moveTo(lastMid.x, lastMid.y)
-    ctx.lineTo(last.x, last.y)
-    ctx.stroke()
-  }
-  ctx.globalCompositeOperation = 'source-over'
+  // Штрих дорисовывается до последней точки уже в drawCurrentSegment —
+  // отдельного «хвоста» у пятен нет. Сбрасываем композитный режим.
+  if (ctx) ctx.globalCompositeOperation = 'source-over'
 }
 
 // ==================== Полный redraw (undo/resize) ====================
 function redrawStroke(stroke: Stroke) {
   if (!ctx) return
-  const pts = stroke.points
-  if (pts.length === 0) return
-
   setStrokeStyle(stroke)
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
-
-  if (pts.length === 1) {
-    drawDot(pts[0]!, stroke)
-    ctx.globalCompositeOperation = 'source-over'
-    return
-  }
-
-  if (!stroke.smooth) {
-    for (let i = 1; i < pts.length; i++) {
-      ctx.lineWidth = segmentWidth(pts[i]!, stroke)
-      ctx.beginPath()
-      ctx.moveTo(pts[i - 1]!.x, pts[i - 1]!.y)
-      ctx.lineTo(pts[i]!.x, pts[i]!.y)
-      ctx.stroke()
-    }
-    ctx.globalCompositeOperation = 'source-over'
-    return
-  }
-
-  const mid01 = midpoint(pts[0]!, pts[1]!)
-  ctx.lineWidth = segmentWidth(pts[0]!, stroke)
-  ctx.beginPath()
-  ctx.moveTo(pts[0]!.x, pts[0]!.y)
-  ctx.lineTo(mid01.x, mid01.y)
-  ctx.stroke()
-
-  let last = mid01
-  for (let i = 1; i < pts.length - 1; i++) {
-    const mid = midpoint(pts[i]!, pts[i + 1]!)
-    ctx.lineWidth = segmentWidth(pts[i]!, stroke)
-    ctx.beginPath()
-    ctx.moveTo(last.x, last.y)
-    ctx.quadraticCurveTo(pts[i]!.x, pts[i]!.y, mid.x, mid.y)
-    ctx.stroke()
-    last = mid
-  }
-
-  const tail = pts[pts.length - 1]!
-  ctx.lineWidth = segmentWidth(tail, stroke)
-  ctx.beginPath()
-  ctx.moveTo(last.x, last.y)
-  ctx.lineTo(tail.x, tail.y)
-  ctx.stroke()
-
+  drawStrokeEllipses(stroke, stroke.points)
   ctx.globalCompositeOperation = 'source-over'
 }
 
-function recomputeLastMid() {
-  if (!currentStroke) { lastMid = null; return }
+function recomputeLastInk() {
+  if (!currentStroke) { lastInk = null; paintedIdx = 0; return }
   const pts = currentStroke.points
-  if (pts.length === 0) { lastMid = null; return }
-  if (pts.length === 1) { lastMid = { x: pts[0]!.x, y: pts[0]!.y }; return }
-  lastMid = midpoint(pts[pts.length - 2]!, pts[pts.length - 1]!)
+  if (pts.length === 0) { lastInk = null; paintedIdx = 0; return }
+  lastInk = inkPointFor(currentStroke, pts[pts.length - 1]!)
+  paintedIdx = pts.length - 1
 }
 
 // ==================== Перерисовка ====================
@@ -579,7 +638,7 @@ function redrawAll() {
   for (const s of strokes) redrawStroke(s)
   if (currentStroke) {
     redrawStroke(currentStroke)
-    recomputeLastMid()
+    recomputeLastInk()
   }
   redrawMarquee()
   if (ctx) ctx.globalCompositeOperation = 'source-over'
@@ -670,8 +729,11 @@ function pointerToPoint(e: PointerEvent): StrokePoint {
   return {
     x,
     y,
-    pressure: e.pressure ?? 0.5,
+    // Для мыши/touch pressure обычно 0 или 0.5 — подставляем середину диапазона.
+    pressure: e.pressure > 0 ? e.pressure : 0.5,
     isPen: e.pointerType === 'pen',
+    tiltX: e.tiltX || 0,
+    tiltY: e.tiltY || 0,
   }
 }
 
@@ -834,11 +896,18 @@ function onPointerDown(e: PointerEvent) {
     minPw: minPressureWidth.value,
     maxPw: maxPressureWidth.value,
     stabilizer: stabilizerStrength.value,
+    focal: penFocal.value,
+    penAngle: penAngle.value,
+    useTilt: tiltEnabled.value,
+    hardness: penHardness.value,
   }
-  lastMid = { x: pt.x, y: pt.y }
   stabilizerState = { x: pt.x, y: pt.y }
 
-  drawDot(pt, currentStroke)
+  // Начальное «пятно» и сброс инкрементального состояния.
+  lastInk = null
+  paintedIdx = 0
+  setStrokeStyle(currentStroke)
+  drawCurrentSegment()
   ctx.globalCompositeOperation = 'source-over'
 }
 
@@ -917,7 +986,8 @@ function onPointerUp(e: PointerEvent) {
   currentIsErasing = false
   currentPointerId = null
   currentStroke = null
-  lastMid = null
+  lastInk = null
+  paintedIdx = 0
   stabilizerState = null
   ctx.globalCompositeOperation = 'source-over'
 
@@ -954,7 +1024,8 @@ function onPointerCancel(e: PointerEvent) {
   currentIsErasing = false
   currentPointerId = null
   currentStroke = null
-  lastMid = null
+  lastInk = null
+  paintedIdx = 0
   stabilizerState = null
   if (ctx) ctx.globalCompositeOperation = 'source-over'
 
@@ -1188,7 +1259,8 @@ function syncExternalStrokes() {
   }
   redoStack.length = 0
   pendingRedoId = null
-  lastMid = null
+  lastInk = null
+  paintedIdx = 0
   stabilizerState = null
   redrawAll()
   syncCounters()
@@ -1230,10 +1302,10 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
-  stopResize()
-  stopAnswerDrag()
+  currentPointerId = null
   currentStroke = null
-  lastMid = null
+  lastInk = null
+  paintedIdx = 0
   stabilizerState = null
 })
 
@@ -1598,7 +1670,8 @@ defineExpose({
     redoStack.length = 0
     pendingRedoId = null
     currentStroke = null
-    lastMid = null
+    lastInk = null
+    paintedIdx = 0
     stabilizerState = null
     redrawAll()
     syncCounters()
@@ -1609,7 +1682,8 @@ defineExpose({
     redoStack.length = 0
     pendingRedoId = null
     currentStroke = null
-    lastMid = null
+    lastInk = null
+    paintedIdx = 0
     stabilizerState = null
     redrawAll()
     syncCounters()
