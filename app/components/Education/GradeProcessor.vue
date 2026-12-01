@@ -34,7 +34,7 @@ watch(() => props.id, (id) => load(id), { immediate: true })
       <div v-if="error" class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]">
         Не удалось загрузить прохождение
       </div>
-      <GradeRender v-else-if="data != null" :data="data" />
+      <GradeRender v-else-if="data != null" :data="data" commentator-mode />
     </LoadingOverlay>
   </div>
 </template>

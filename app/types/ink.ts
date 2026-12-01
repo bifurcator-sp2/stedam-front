@@ -40,6 +40,12 @@ export interface InkDocument {
   whiteboard_height?: number | null
   /** Реальная ширина доски на момент сохранения (px) — пишется рядом со strokes в ответе. */
   whiteboard_width?: number | null
+  /**
+   * Штрихи комментатора (модель commentator_strokes). Отдельный слой поверх
+   * strokes: комментатор не меняет штрихи автора, а рисует свои. Приходит в
+   * документ ответа, когда доска открыта в режиме 'commentator'.
+   */
+  commentator_strokes?: InkStroke[]
 }
 
 /**

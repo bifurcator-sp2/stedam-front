@@ -6,6 +6,8 @@ import Whiteboard from '~/components/Education/Whiteboard/Whiteboard.vue'
 import type { InlineEditBinding } from '~/directives/inlineEdit'
 import type { SettingNode } from '~/utils/constructors'
 import { useLessonWhiteboard, type WhiteboardHandle, type WhiteboardVisualHeight } from '~/composables/useLessonWhiteboards'
+import { useProfile } from '~/composables/useProfile'
+import type { InkDocument } from '~/types/ink'
 
 const props = withDefaults(defineProps<{
   node: SettingNode
@@ -28,12 +30,53 @@ const emit = defineEmits<{
   (e: 'update', value: SettingNode): void
   /** Доска ответа изменила высоту — тот же контракт, что и 'update' (v-model:settings). */
   (e: 'update:settings', value: SettingNode[]): void
+  /** ★ Штрихи комментатора изменились — payload для сохранения в commentator_strokes. */
+  (e: 'commentator-strokes', payload: { localId: string | null, document: InkDocument }): void
 }>()
 
 const lessonMode = inject<Ref<'edit' | 'learn'>>('lesson-mode', ref('edit'))
 const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
 // Режим прохождения: доску ответа можно растянуть по высоте (ручка Whiteboard).
 const isLearner = computed(() => lessonMode.value === 'learn')
+
+const { userData } = useProfile()
+
+// Режим доски: владелец пишет ответ обычным образом, комментатор — только свои
+// штрихи поверх чужих (модель commentator_strokes). Режим задаёт проверяющий
+// (GradeRender) через provide('commentator-mode'); иначе доска — владельца.
+const commentatorMode = inject<Ref<boolean>>('commentator-mode', ref(false))
+const whiteboardMode = computed<'owner' | 'commentator'>(() =>
+  commentatorMode.value ? 'commentator' : 'owner',
+)
+const isCommentator = computed(() => whiteboardMode.value === 'commentator')
+
+// Цвет штрихов комментатора — из общих настроек письма текущего пользователя.
+// Строго красный: цвет в настройках, если он красный, иначе стандартный красный.
+const COMMENTATOR_RED = '#e11d48'
+const inkColor = computed<string | undefined>(() => {
+  const raw = (userData.value?.settings?.ink as { color?: unknown } | undefined)?.color
+  return typeof raw === 'string' && isRed(raw) ? raw : COMMENTATOR_RED
+})
+
+// Красный (в HSV): тон около 0° с широким допуском, достаточная насыщенность.
+function isRed(color: string): boolean {
+  const m = /^#?([0-9a-fA-F]{6})$/.exec(color.trim())
+  if (!m) return false
+  const n = parseInt(m[1]!, 16)
+  const r = (n >> 16) & 255
+  const g = (n >> 8) & 255
+  const b = n & 255
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  if (max === 0 || max - min < 100) return false
+  const hue = max === r
+    ? ((g - b) / (max - min)) * 60
+    : max === g
+      ? ((b - r) / (max - min) + 2) * 60
+      : ((r - g) / (max - min) + 4) * 60
+  const h = (hue + 360) % 360
+  return h <= 20 || h >= 340
+}
 
 // Проверяющий (GradeRender): показываем эталонное решение вне редактора.
 const showSolutions = inject<Ref<boolean>>('show-solutions', ref(false))
@@ -65,17 +108,25 @@ function onStrokeComplete() {
   whiteboards?.notifyStrokeComplete()
 }
 
+// Комментатор завершил/изменил свои штрихи. Слой комментатора (commentator_strokes)
+// отдаётся отдельным событием: сохранение в модель commentator_strokes на бэкенде
+// подключается по этому событию (payload.localId — блок доски в уроке).
+function onCommentatorStrokes(doc: InkDocument) {
+  emit('commentator-strokes', { localId: props.blockLocalId, document: doc })
+}
+
 // Регистрация доски в реестре урока: доска видна Lesson, и он читает у неё
 // штрихи и реальную высоту (getHeight) при сохранении. blockLocalId может
 // прийти уже после монтирования, поэтому регистрацию повторяем на его смене.
-let registeredWb: InstanceType<typeof Whiteboard> | null = null
 function registerCurrentWhiteboard() {
   const wb = whiteboardRef.value
   if (!wb || !props.blockLocalId) return
   // Колбэк высоты — на том же объекте, что реестр запоминает при регистрации,
   // и до registerWhiteboard: он сразу применяет высоту и вызовет колбэк.
   ;(wb as unknown as WhiteboardHandle).onHeightChange = onHeightChange
-  registeredWb = wb
+  // Реестр может поставить высоту доски из документа ответа (whiteboard_height):
+  // контейнер обязан вырасти вместе с доской, иначе overflow-hidden её обрежет.
+  ;(wb as unknown as WhiteboardHandle).onSavedHeight = onHeightChange
   registerWhiteboard(wb)
 }
 watch(() => props.blockLocalId, registerCurrentWhiteboard)
@@ -339,14 +390,20 @@ watch(
   { immediate: true }
 )
 
-// Высота может прийти после монтирования (ответы грузятся async).
+// Высота из ответа. В проверке она уже известна к монтированию (данные
+// приходят до рендера), поэтому immediate — иначе watch не сработает и доска
+// откроется дефолтной высотой. При асинхронном приходе — тоже подхватываем.
 watch(
   () => props.whiteboardHeight,
   (val) => {
     if (val == null || isResizing.value) return
-    appliedHeight.value = Math.max(80, val)
+    const height = Math.max(MIN_BOARD_HEIGHT, val)
+    appliedHeight.value = height
+    // Высота доски из ответа — приоритетная: контейнер растёт вместе с доской.
+    localHeight.value = height
     applyVisualHeight()
   },
+  { immediate: true },
 )
 
 function startResize(e: MouseEvent) {
@@ -383,7 +440,9 @@ function stopResize(force = false, skipEmit = false) {
 
   // Высота, оставленная пользователем: держим её поверх настройки и запоминаем
   // в реестре (переживёт перезагрузку ответов). Программную высоту не трогаем.
-  if (!skipEmit) {
+  // Комментатор высоту и настройки владельца не пишет: его слою она не нужна,
+  // а настройка answerHeight принадлежит автору доски.
+  if (!skipEmit && !isCommentator.value) {
     userHeight.value = localHeight.value
     // saveHeight дополнительно запоминает высоту в реестре визуальной высоты —
     // она приоритетнее настройки при следующих перестройках урока.
@@ -523,12 +582,14 @@ function onUpdateChildNode(updatedNode: SettingNode) {
                 :pen-size="3"
                 :eraser-size="40"
                 color="#000000"
-                mode="pen"
-                :resizable="isLearner"
+                :mode="whiteboardMode"
+                :commentator-color="inkColor"
+                :resizable="isLearner || isCommentator"
                 :min-height="MIN_BOARD_HEIGHT"
                 answer-zone
-                :margin-line="isLearner"
+                :margin-line="isLearner || isCommentator"
                 @stroke-complete="onStrokeComplete"
+                @commentator-strokes="onCommentatorStrokes"
                 @resize="onWhiteboardResize"
                 @resize-move="onWhiteboardResizeMove"
               />

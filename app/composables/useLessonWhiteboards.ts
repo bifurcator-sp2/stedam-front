@@ -13,6 +13,11 @@ export interface WhiteboardHandle {
   /** Штрихи доски: getStrokes() — документ, getStrokes(true) — массив штрихов. */
   getStrokes: (asArray?: boolean) => InkDocument | InkStroke[]
   /**
+   * Штрихи комментатора (модель commentator_strokes): документ или массив.
+   * Есть только у доски в режиме 'commentator'.
+   */
+  getCommentatorStrokes?: (asArray?: boolean) => InkDocument | InkStroke[]
+  /**
    * Заменить содержимое доски штрихами (необязательно).
    * Если доска автономна (используется вне урока) — реестра нет,
    * и этот метод не вызывается.
@@ -128,6 +133,21 @@ export function createLessonWhiteboardsRegistry(): LessonWhiteboardsRegistry {
     if (doc.answer_size != null) wb.setAnswerSize?.(doc.answer_size)
     // Там же отступ «полей тетради».
     if (doc.margin_size != null) wb.setMarginSize?.(doc.margin_size)
+    // Слой штрихов комментатора (commentator_strokes) — в режиме 'commentator'.
+    if (wb.getCommentatorStrokes && Array.isArray(doc.commentator_strokes)) {
+      wb.loadCommentatorStrokes?.(doc.commentator_strokes)
+    }
+    // Высота доски, которую оставил владелец: доска открывается ровно ею
+    // (в том числе у комментатора), а не из настройки блока.
+    const docHeight = Number(doc.whiteboard_height)
+    if (Number.isFinite(docHeight) && docHeight > 0) {
+      const height = Math.round(docHeight)
+      const ok = wb.setHeight?.(height) ?? false
+      wb.visualHeight = { ...wb.visualHeight, floor: height }
+      wb.onHeightChange?.(height)
+      // Доска ещё не отрисована — запоминаем высоту и применим при регистрации.
+      if (!ok) wb.visualHeight = { ...wb.visualHeight, saved: height }
+    }
   }
 
   function setAnswers(list: InkDocument[]) {

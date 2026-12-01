@@ -15,7 +15,13 @@ import { provideLessonWhiteboards } from '~/composables/useLessonWhiteboards'
 import TaxonomyBreadcrumbs from '~/components/Education/TaxonomyBreadcrumbs.vue'
 import ConstructorBlockRenderer from '~/components/Constructor/BlockRenderer.vue'
 
-const props = defineProps<{ data: unknown }>()
+const props = withDefaults(defineProps<{
+  data: unknown
+  /** Режим комментирования: доски в блоках-заданиях открываются для комментатора. */
+  commentatorMode?: boolean
+}>(), {
+  commentatorMode: false,
+})
 
 const learn = computed<LearnResource>(() => props.data as LearnResource)
 
@@ -90,6 +96,8 @@ const userForLink = computed(() => {
 provide('lesson-mode', computed(() => 'learn' as const))
 // Проверяющему показываем эталонное решение в блоках-заданиях.
 provide('show-solutions', computed(() => true))
+// Режим комментирования долетает через provide/inject до досок в блоках (test.vue).
+provide('commentator-mode', computed(() => props.commentatorMode))
 provide('lesson-taxonomy-ids', computed(() => snapshot.value?.taxonomy_ids ?? []))
 provide('task-complexity', computed(() => snapshot.value?.complexity ?? null))
 
@@ -207,6 +215,9 @@ interface RenderBlock extends LearnSnapshotBlock {
   isTest: boolean
   // localId для реестра белых досок (порядок блоков = порядок ответов).
   localId: string
+  // Сохранённая высота доски ответа ученика (px) — чтобы доска рисовалась
+  // ровно той высоты, что была у ученика, а не из настройки блока.
+  whiteboardHeight: number | null
 }
 
 // Отсортированные блоки снапшота — порядок, в котором они отрисовываются.
@@ -262,6 +273,8 @@ const blocks = computed<RenderBlock[]>(() => {
       settings,
       isTest,
       localId: `grade-${index}`,
+      // Высота доски из документа ответа ученика (whiteboard_height).
+      whiteboardHeight: isTest ? toInkDocument(test?.student_answer ?? null).whiteboard_height ?? null : null,
     }
   })
 })
@@ -314,13 +327,47 @@ function strokesFromStudentAnswer(answer: InkStudentAnswer | null): InkStroke[] 
   return strokes
 }
 
+// Числовое поле ответа по одному из возможных ключей (сервер отдаёт width/height,
+// а документ ответа хранит whiteboard_width/whiteboard_height).
+function numericField(answer: InkStudentAnswer | null, ...keys: string[]): number | null {
+  if (!answer) return null
+  const src = answer as Record<string, unknown>
+  for (const key of keys) {
+    const n = Number(src[key])
+    if (Number.isFinite(n) && n > 0) return Math.round(n)
+  }
+  return null
+}
+
+// Нижняя точка штрихов (с учётом толщины пера) — запасная высота доски,
+// когда сервер не отдал height: доска проверяющего растягивается под ответ.
+function strokesBottom(strokes: InkStroke[]): number {
+  let bottom = 0
+  for (const s of strokes) {
+    const half = (s.size > 0 ? s.size : 3) / 2
+    for (const p of s.points) {
+      if (Number.isFinite(p.y)) bottom = Math.max(bottom, p.y + half)
+    }
+  }
+  return Math.ceil(bottom)
+}
+
 function toInkDocument(raw: unknown): InkDocument {
   const answer = parseStudentAnswer(raw)
-  const doc: InkDocument = { version: 1, strokes: strokesFromStudentAnswer(answer) }
+  const strokes = strokesFromStudentAnswer(answer)
+  const doc: InkDocument = { version: 1, strokes }
   if (answer?.answer_size != null) doc.answer_size = answer.answer_size
   if (answer?.margin_size != null) doc.margin_size = answer.margin_size
-  if (answer?.whiteboard_width != null) doc.whiteboard_width = answer.whiteboard_width
-  if (answer?.whiteboard_height != null) doc.whiteboard_height = answer.whiteboard_height
+  // Сервер отдаёт width/height; документ хранит whiteboard_width/whiteboard_height.
+  const width = numericField(answer, 'whiteboard_width', 'width')
+  if (width != null) doc.whiteboard_width = width
+  const height = numericField(answer, 'whiteboard_height', 'height')
+  // Нет сохранённой высоты — растягиваем доску под фактический низ штрихов
+  // (пол комментатора добавит отступ сверху сам).
+  const resolvedHeight = height ?? (strokesBottom(strokes) || null)
+  if (resolvedHeight != null) doc.whiteboard_height = resolvedHeight
+  // Слой комментатора (commentator_strokes) — доска проверяющего рисует его поверх.
+  if (Array.isArray(answer?.commentator_strokes)) doc.commentator_strokes = answer.commentator_strokes
   return doc
 }
 
@@ -340,7 +387,9 @@ const answers = computed<InkDocument[]>(() => {
 // поэтому ответы раздаём и сразу, и на каждое изменение (как ConstructorLesson:
 // setAnswers применяет документ к уже зарегистрированным доскам, а доски,
 // зарегистрированные позже, получают свой документ при регистрации).
-watch(answers, list => whiteboards.setAnswers(list ?? []), { immediate: true })
+watch(answers, (list) => {
+  whiteboards.setAnswers(list ?? [])
+}, { immediate: true })
 </script>
 
 <template>
@@ -394,6 +443,7 @@ watch(answers, list => whiteboards.setAnswers(list ?? []), { immediate: true })
       :id="block.id"
       :is-test="block.isTest"
       :block-local-id="block.localId"
+      :whiteboard-height="block.whiteboardHeight"
       mode="body"
       model-name="lesson_blocks"
       :allow-drag-and-drop="false"

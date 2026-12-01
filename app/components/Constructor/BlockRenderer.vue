@@ -25,6 +25,8 @@ interface Props {
   initialImages?: any[]
   /** localId блока в уроке — для реестра белых досок в порядке блоков */
   blockLocalId?: string | null
+  /** Сохранённая высота доски ответа из прохождения (px) — для досок-заданий. */
+  whiteboardHeight?: number | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -35,6 +37,7 @@ const props = withDefaults(defineProps<Props>(), {
   allowDragAndDrop: true,
   initialImages: () => [],
   blockLocalId: null,
+  whiteboardHeight: null,
 })
 
 // ==================== Модель ====================
@@ -57,10 +60,6 @@ const isResolved = computed(() => component.value !== null)
 
 function onRegisterFiles(inst: any) {
   emit('register-files', inst)
-}
-
-function onWhiteboardHeight(height: number) {
-  emit('whiteboard-height', height)
 }
 
 // ==================== Реестр белых досок ====================
@@ -88,6 +87,7 @@ watch(blockLocalId, syncBlock)
     :allow-drag-and-drop="props.allowDragAndDrop"
     :initial-images="props.initialImages"
     :block-local-id="props.blockLocalId"
+    :whiteboard-height="props.whiteboardHeight"
     @register-files="onRegisterFiles"
   />
 

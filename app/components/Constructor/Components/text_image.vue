@@ -21,12 +21,16 @@ const props = withDefaults(defineProps<{
   modelName?: string | null
   /** localId блока в уроке — прокидывается в test.vue для реестра белых досок */
   blockLocalId?: string | null
+  /** Сохранённая высота доски ответа из прохождения (px) — прокидывается в test.vue. */
+  whiteboardHeight?: number | null
 }>(), {
   isTest: false,
   allowDragAndDrop: true,
   showToDeleteImages: false,
   initialImages: () => [],
   modelName: 'blocks',
+  blockLocalId: null,
+  whiteboardHeight: null,
 })
 
 const lessonMode = inject<Ref<'edit' | 'learn'>>('lesson-mode', ref('edit'))
@@ -380,6 +384,7 @@ function onUpdateChild(blockIndex: number, updatedNode: SettingNode) {
             :style-path="`type.content-blocks.test`"
             :editable="isEditable"
             :block-local-id="props.blockLocalId"
+            :whiteboard-height="props.whiteboardHeight"
             @update="onUpdateTestNode"
           />
         </div>

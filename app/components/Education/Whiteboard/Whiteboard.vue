@@ -1,6 +1,6 @@
 <!-- components/Education/Whiteboard/Whiteboard.vue -->
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import { useProfile } from '~/composables/useProfile'
 import type { InkDocument, InkStroke } from '~/types/ink'
 
@@ -73,6 +73,24 @@ const props = withDefaults(defineProps<{
    * правого края живёт в модели marginSize (v-model).
    */
   marginLine?: boolean
+  /**
+   * Режим доски:
+   *  - 'owner' (по умолчанию) — текущее поведение: рисует владелец доски,
+   *    может двигать «Зону ответа», «поля» и тянуть высоту.
+   *  - 'commentator' — чужие штрихи (strokes) только для чтения: их нельзя
+   *    стирать/двигать. Комментатор рисует свои штрихи поверх, строго цветом
+   *    commentatorColor; они живут отдельным слоем (модель commentator_strokes).
+   *    «Зону ответа» и «поля» двигать нельзя; высоту тянуть можно (растут
+   *    только штрихи комментатора).
+   */
+  mode?: 'owner' | 'commentator'
+  /** Цвет штрихов комментатора (в режиме 'commentator' обязателен). */
+  commentatorColor?: string
+  /**
+   * Внешние штрихи комментатора (JSON). Загружаются слоем поверх strokes и
+   * синхронизируются при изменении массива.
+   */
+  commentatorStrokes?: InkDocument | InkStroke[]
 }>(), {
   color: '#000000',
   hideToolbar: false,
@@ -81,6 +99,9 @@ const props = withDefaults(defineProps<{
   minHeight: 120,
   answerZone: false,
   marginLine: false,
+  mode: 'owner',
+  commentatorColor: '#000000',
+  commentatorStrokes: undefined,
 })
 
 // Позиция линии «Зона ответа»: расстояние (px) от верхнего края доски.
@@ -92,6 +113,16 @@ const ANSWER_SIZE_MIN = 0
 
 // «Поля тетради»: отступ полосы от правого края доски, px. По умолчанию 50.
 const marginSize = defineModel<number>('marginSize', { default: 50 })
+
+// Штрихи комментатора (модель commentator_strokes). Двусторонняя привязка
+// (v-model:commentator-strokes) — родитель получает слой комментатора, а при
+// изменении снаружи доска подтягивает его.
+const commentatorStrokes = defineModel<InkDocument | InkStroke[] | undefined>('commentatorStrokes', {
+  default: undefined,
+})
+
+// Режим комментатора: свои штрихи рисуются поверх чужих и не трогают их.
+const isCommentator = computed(() => props.mode === 'commentator')
 
 // Ширина доски: граница отступа считается от неё, поэтому ресайз доски
 // должен пересчитывать предел.
@@ -131,6 +162,11 @@ const emit = defineEmits<{
   (e: 'answerSizeChange', size: number): void
   /** Полосу «поля» перетащили: новый отступ от правого края, px. */
   (e: 'marginSizeChange', size: number): void
+  /**
+   * ★ Штрихи комментатора изменились (в режиме 'commentator'). Отдаёт документ
+   * с слоем commentator_strokes для сохранения в модель commentator_strokes.
+   */
+  (e: 'commentatorStrokes', doc: InkDocument): void
 }>()
 
 const { userData } = useProfile()
@@ -154,6 +190,10 @@ const penFocal = computed(() => effectiveSettings.value.focal)
 const penAngle = computed(() => effectiveSettings.value.penAngle)
 const tiltEnabled = computed(() => effectiveSettings.value.tiltEnabled)
 const penHardness = computed(() => effectiveSettings.value.hardness)
+
+// Цвет штрихов: комментатор пишет строго commentatorColor (родитель передаёт
+// его из общих настроек письма текущего пользователя). Владелец — color.
+const strokeColor = computed(() => (isCommentator.value ? props.commentatorColor : props.color))
 
 const currentBg = computed(() => effectiveSettings.value.bg)
 const bgOpacity = computed(() => effectiveSettings.value.bgOpacity)
@@ -245,23 +285,38 @@ function newStrokeId(): string {
   return `s${Date.now().toString(36)}_${strokeSeq.toString(36)}`
 }
 
+function serializeList(list: Stroke[]): InkStroke[] {
+  return list.map(s => ({
+    id: s.id,
+    startedAt: s.startedAt,
+    color: s.color,
+    size: s.size,
+    eraser: s.eraser,
+    points: s.points.map(p => ({
+      x: round2(p.x),
+      y: round2(p.y),
+      pressure: Math.round(Math.max(0, Math.min(1, p.pressure ?? 0.5)) * 1000) / 1000,
+    })),
+  }))
+}
+
 function serializeStrokes(): InkDocument {
   return {
     version: 1,
     ...(props.answerZone ? { answer_size: answerSize.value } : {}),
-    strokes: strokes.map(s => ({
-      id: s.id,
-      startedAt: s.startedAt,
-      color: s.color,
-      size: s.size,
-      eraser: s.eraser,
-      points: s.points.map(p => ({
-        x: round2(p.x),
-        y: round2(p.y),
-        pressure: Math.round(Math.max(0, Math.min(1, p.pressure ?? 0.5)) * 1000) / 1000,
-      })),
-    })),
+    strokes: serializeList(strokes),
   }
+}
+
+// Документ слоя комментатора: штрихи комментатора и реальные размеры доски
+// на момент сохранения (их же ставим комментатору как «пол» высоты).
+function serializeCommentator(): InkDocument {
+  const doc: InkDocument = { version: 1, strokes: serializeList(commentatorLayer) }
+  const height = currentHeight()
+  const width = currentWidth()
+  if (height > 0) doc.whiteboard_height = height
+  if (width > 0) doc.whiteboard_width = width
+  return doc
 }
 
 function round2(v: number): number {
@@ -289,7 +344,7 @@ function deserializeStroke(input: InkStroke, settings: Required<InkSettings>): S
     id: input.id || newStrokeId(),
     startedAt: input.startedAt || new Date().toISOString(),
     points,
-    color: input.color ?? props.color,
+    color: input.color ?? (isCommentator.value ? props.commentatorColor : props.color),
     size: input.size > 0 ? input.size : settings.penSize,
     eraser: Boolean(input.eraser),
     smooth: settings.smoothingEnabled,
@@ -312,14 +367,42 @@ function extractInkStrokes(input: InkDocument | InkStroke[] | undefined): InkStr
 
 const strokes: Stroke[] = []
 const redoStack: Stroke[] = []
+// Слой штрихов комментатора (режим 'commentator'). Чужие штрихи (strokes) при
+// этом только для чтения, а рисование/ластик/undo/перемещение работают по
+// этому слою. В режиме 'owner' слой пуст и не используется.
+const commentatorLayer: Stroke[] = []
+const commentatorRedoStack: Stroke[] = []
+
+// Высота доски из загруженных документов. test.vue не биндит :strokes/
+// :commentator-strokes — штрихи приходят через реестр (loadStrokes), поэтому
+// whiteboard_height надёжно живёт в самом документе, а не в пропсах. Держим его
+// здесь, чтобы «пол» комментатора и авто-высота не терялись.
+let loadedOwnerHeight = 0
+let loadedCommentatorHeight = 0
+
+function documentHeightOf(input: InkDocument | InkStroke[] | undefined): number {
+  if (!input || Array.isArray(input)) return 0
+  const h = Number(input.whiteboard_height)
+  return Number.isFinite(h) && h > 0 ? Math.round(h) : 0
+}
+
+// Активный слой: в режиме комментатора все операции идут по его штрихам,
+// в режиме владельца — по owner-слою (strokes).
+function activeStrokes(): Stroke[] {
+  return isCommentator.value ? commentatorLayer : strokes
+}
+function activeRedoStack(): Stroke[] {
+  return isCommentator.value ? commentatorRedoStack : redoStack
+}
+
 // Реактивные счётчики — сами массивы не наблюдаются Vue, поэтому кнопки undo/redo
 // ориентируются на эти значения.
 const strokeCount = ref(0)
 const redoCount = ref(0)
 
 function syncCounters() {
-  strokeCount.value = strokes.length
-  redoCount.value = redoStack.length
+  strokeCount.value = activeStrokes().length
+  redoCount.value = activeRedoStack().length
 }
 
 // ==================== Состояние канвы ====================
@@ -525,10 +608,12 @@ function applyStabilizer(raw: StrokePoint, strength: number): StrokePoint {
 const AUTO_GROW_GAP = 25
 const AUTO_GROW_STEP = 100
 
-// Самый низкий штрих доски (завершённые; текущий проверяется до сброса).
-function strokesBottom(): number {
+// Самый низкий штрих слоя (завершённые; текущий проверяется до сброса).
+// В режиме комментатора чужие штрихи высоту не растят: комментатор живёт
+// под bbox своего слоя.
+function layerBottom(list: Stroke[]): number {
   let max = 0
-  for (const s of strokes) {
+  for (const s of list) {
     for (const p of s.points) {
       if (p.y > max) max = p.y
     }
@@ -542,10 +627,12 @@ function growHeightIfNeeded() {
   if (!el) return
   const height = currentHeight()
   if (height <= 0) return
-  if (height - strokesBottom() > AUTO_GROW_GAP) return
+  if (height - layerBottom(activeStrokes()) > AUTO_GROW_GAP) return
 
-  el.style.height = `${height + AUTO_GROW_STEP}px`
-  emit('resize', height + AUTO_GROW_STEP)
+  // Комментатор не сплющивает доску ниже высоты владельца: ниже «пола» не растём.
+  const next = Math.max(height + AUTO_GROW_STEP, commentatorFloor())
+  el.style.height = `${next}px`
+  emit('resize', next)
 }
 
 // ==================== Инкрементальное рисование (пятна) ====================
@@ -630,12 +717,17 @@ function redrawAll() {
   ctx.clearRect(0, 0, canvasRef.value.width, canvasRef.value.height)
   ctx.restore()
 
+  // Слои снизу вверх: чужие штрихи владельца, затем штрихи комментатора.
+  // Подсветка выделения — только по выделяемому слою (в режиме комментатора
+  // выделяются исключительно его штрихи).
+  const selectable = activeStrokes()
   if (selectedIds.value.size > 0) {
-    for (const s of strokes) {
+    for (const s of selectable) {
       if (selectedIds.value.has(s.id) && !s.eraser) redrawSelection(s)
     }
   }
   for (const s of strokes) redrawStroke(s)
+  for (const s of commentatorLayer) redrawStroke(s)
   if (currentStroke) {
     redrawStroke(currentStroke)
     recomputeLastInk()
@@ -651,25 +743,37 @@ let pendingRedoId: string | null = null
 
 function emitStrokeUpdate() {
   syncCounters()
-  emit('stroke-end', [...strokes])
+  emit('stroke-end', [...activeStrokes()])
   emit('strokeComplete', serializeStrokes())
+  // В режиме комментатора слой commentator_strokes меняется только вместе со
+  // штрихами комментатора — отдаём его отдельным событием (и в модель).
+  if (isCommentator.value) emitCommentatorStrokes()
+}
+
+// Слой комментатора изменился: обновляем модель и шлём событие сохранения.
+function emitCommentatorStrokes() {
+  const doc = serializeCommentator()
+  commentatorStrokes.value = doc
+  emit('commentatorStrokes', doc)
 }
 
 // Стирает скрытые (отменённые) штрихи — они пропадают, как только пользователь
 // начинает рисовать заново.
 function dropRedoStack() {
-  if (redoStack.length === 0) return
-  redoStack.length = 0
+  const redo = activeRedoStack()
+  if (redo.length === 0) return
+  redo.length = 0
   syncCounters()
 }
 
 function doUndo() {
-  if (redoStack.length > 0 && redoStack[redoStack.length - 1]!.id === pendingRedoId) {
+  const redo = activeRedoStack()
+  if (redo.length > 0 && redo[redo.length - 1]!.id === pendingRedoId) {
     pendingRedoId = null
   }
-  const s = strokes.pop()
+  const s = activeStrokes().pop()
   if (!s) return false
-  redoStack.push(s)
+  redo.push(s)
   pendingRedoId = s.id
   redrawAll()
   emitStrokeUpdate()
@@ -677,9 +781,9 @@ function doUndo() {
 }
 
 function doRedo() {
-  const s = redoStack.pop()
+  const s = activeRedoStack().pop()
   if (!s) return false
-  strokes.push(s)
+  activeStrokes().push(s)
   redrawAll()
   emitStrokeUpdate()
   return true
@@ -888,7 +992,7 @@ function onPointerDown(e: PointerEvent) {
     id: newStrokeId(),
     startedAt: new Date().toISOString(),
     points: [pt],
-    color: props.color,
+    color: strokeColor.value,
     size: currentIsErasing ? currentEraserSize.value : currentPenSize.value,
     eraser: currentIsErasing,
     smooth: smoothingEnabled.value,
@@ -976,7 +1080,7 @@ function onPointerUp(e: PointerEvent) {
   finishStroke()
 
   if (finished) {
-    strokes.push(finished)
+    activeStrokes().push(finished)
     dropRedoStack()
     pendingRedoId = null
     emitStrokeUpdate()
@@ -1014,7 +1118,7 @@ function onPointerCancel(e: PointerEvent) {
 
   finishStroke()
   if (currentStroke) {
-    strokes.push(currentStroke)
+    activeStrokes().push(currentStroke)
     dropRedoStack()
     pendingRedoId = null
     emitStrokeUpdate()
@@ -1095,6 +1199,41 @@ function appliedHeight(): number {
   return Number.isFinite(h) && h > 0 ? Math.round(h) : 0
 }
 
+// Доска задала себе высоту вне жеста пользователя (из документа ответа):
+// сообщаем подписчикам живой высоты, чтобы контейнер с overflow-hidden вырос
+// вместе с доской. Настройки answerHeight это не трогает — это не ресайз.
+function progressHeight(height: number): void {
+  emit('resizeMove', height)
+}
+
+// ==================== «Пол» высоты комментатора ====================
+// Комментатор не может сплющить доску ниже высоты, которую оставил владелец:
+// низ штрихов владельца и сохранённая высота документа (whiteboard_height) —
+// границы, ниже которых доска не уйдёт ни ресайзом, ни автоуменьшением.
+function ownerStrokeBottom(): number {
+  return layerBottom(strokes) + AUTO_GROW_GAP
+}
+
+// Высота владельца: документ commentator_strokes, если он есть, иначе сам
+// документ ответа владельца (strokes) — она и есть исходная высота доски.
+function savedDocumentHeight(): number {
+  // Приоритет — высота из реально загруженных документов (реестр), затем пропсы.
+  if (loadedCommentatorHeight > 0) return loadedCommentatorHeight
+  if (loadedOwnerHeight > 0) return loadedOwnerHeight
+  const candidates = [props.commentatorStrokes, props.strokes]
+  for (const input of candidates) {
+    const h = documentHeightOf(input)
+    if (h > 0) return h
+  }
+  return 0
+}
+
+// Минимальная высота в режиме комментатора (в режиме владельца — 0).
+function commentatorFloor(): number {
+  if (!isCommentator.value) return 0
+  return Math.max(MIN_HEIGHT.value, ownerStrokeBottom(), savedDocumentHeight())
+}
+
 // Программная установка высоты (высота из сохранённого прохождения).
 // В отличие от stopResize, 'resize' здесь НЕ эмитится: это не жест пользователя,
 // и подписчики не должны принимать её за ручной ресайз.
@@ -1104,9 +1243,46 @@ function setHeight(height: number | null | undefined): boolean {
   const el = containerRef.value
   const h = Number(height)
   if (!el || !Number.isFinite(h) || h <= 0) return false
-  el.style.height = `${Math.max(MIN_HEIGHT.value, Math.round(h))}px`
+  // Применённая высота тоже не опускается ниже пола комментатора.
+  el.style.height = `${Math.max(MIN_HEIGHT.value, Math.round(h), commentatorFloor())}px`
+  progressHeight(Math.round(el.getBoundingClientRect().height) || Math.round(Math.max(MIN_HEIGHT.value, h)))
   return true
 }
+
+// Высота, которой инициализируется доска: у владельца — высота из его
+// документа ответа (strokes), у комментатора — та же высота владельца, а
+// собственный документ комментатора (когда он выше) служит запасным.
+function sourceDocumentHeight(): number {
+  // Высота из загруженных документов (реестр) приоритетнее пропсов: test.vue
+  // не биндит :strokes, и документ с whiteboard_height приходит через loadStrokes.
+  const owner = loadedOwnerHeight || documentHeightOf(props.strokes)
+  const own = loadedCommentatorHeight || documentHeightOf(props.commentatorStrokes)
+  return isCommentator.value ? Math.max(owner, own) : Math.max(owner, 0)
+}
+
+// Применить высоту из активного документа.
+// Комментатор доску не уменьшает (это чужая высота), владелец — в обе стороны.
+function applyDocumentHeight(): void {
+  const el = containerRef.value
+  if (!el) return
+  const height = sourceDocumentHeight()
+  if (height <= 0) return
+  const next = isCommentator.value
+    ? Math.max(height, Math.max(MIN_HEIGHT.value, appliedHeight() || currentHeight()))
+    : Math.max(MIN_HEIGHT.value, height)
+  if (appliedHeight() === next) return
+  el.style.height = `${next}px`
+  // Контейнер с фиксированной высотой узнаёт о новой высоте только отсюда.
+  progressHeight(next)
+}
+
+// Документы высоты (ответ владельца и слой комментатора) приходят асинхронно —
+// подтягиваем высоту, как только они сменились.
+watch(
+  () => [props.strokes, props.commentatorStrokes, isCommentator.value],
+  applyDocumentHeight,
+  { deep: true },
+)
 
 function startResize(e: PointerEvent) {
   const el = containerRef.value
@@ -1135,9 +1311,12 @@ const ANSWER_TOP_GAP = 25
 let resizeStartAnswerTop = 0
 
 // Нижняя граница высоты при ресайзе: от верха до линии + ANSWER_TOP_GAP.
+// У комментатора дополнительно — высота владельца (commentatorFloor).
 function minResizeHeight(): number {
-  if (!props.answerZone) return MIN_HEIGHT.value
-  return Math.max(MIN_HEIGHT.value, Math.round(resizeStartAnswerTop + ANSWER_TOP_GAP))
+  const base = props.answerZone
+    ? Math.max(MIN_HEIGHT.value, Math.round(resizeStartAnswerTop + ANSWER_TOP_GAP))
+    : MIN_HEIGHT.value
+  return Math.max(base, commentatorFloor())
 }
 
 function onResizeMove(e: PointerEvent) {
@@ -1198,6 +1377,8 @@ function getImage(): string {
   const savedCtx = ctx
   ctx = octx
   for (const s of strokes) redrawStroke(s)
+  // Штрихи комментатора лежат поверх чужих.
+  for (const s of commentatorLayer) redrawStroke(s)
 
   // Незавершённый текущий штрих (getImage синхронно вызывается из onPointerUp)
   if (currentStroke && currentStroke.points.length > 0) {
@@ -1269,6 +1450,45 @@ function syncExternalStrokes() {
 
 watch(() => props.strokes, syncExternalStrokes, { deep: true })
 
+// ==================== Слой комментатора (модель commentator_strokes) ====================
+// Загрузка слоя из документа (load или v-model снаружи) или пропсы
+// commentatorStrokes: доска подтягивает штрихи комментатора, не трогая owner-слой.
+function replaceCommentatorLayer(input: InkDocument | InkStroke[]) {
+  commentatorLayer.length = 0
+  for (const ink of extractInkStrokes(input)) {
+    commentatorLayer.push(deserializeStroke(ink, effectiveSettings.value))
+  }
+  // Слой комментатора мог сохранить свою высоту доски (serializeCommentator).
+  loadedCommentatorHeight = documentHeightOf(input)
+  commentatorRedoStack.length = 0
+  redrawAll()
+  syncCounters()
+}
+
+function syncExternalCommentator() {
+  if (props.commentatorStrokes === undefined) return
+  // Сравниваем по id: собственное обновление модели (после штриха) не должно
+  // пересоздавать слой и сбрасывать undo комментатора.
+  const incomingIds = extractInkStrokes(props.commentatorStrokes).map(s => s.id).filter(Boolean)
+  const currentIds = commentatorLayer.map(s => s.id)
+  if (incomingIds.length === currentIds.length
+    && incomingIds.every((id, i) => id === currentIds[i])) {
+    return
+  }
+  replaceCommentatorLayer(props.commentatorStrokes)
+}
+
+watch(() => props.commentatorStrokes, syncExternalCommentator, { deep: true })
+
+// Переключение режима: у комментатора undo/redo — по своему слою, а старое
+// выделение из owner-слоя сбрасываем (его штрихи в комментаторе не выбираются).
+// И подтягиваем высоту документа активного слоя (владелец — своя, комментатор — чужая).
+watch(isCommentator, () => {
+  leaveMoveMode()
+  syncCounters()
+  applyDocumentHeight()
+})
+
 // ==================== Lifecycle ====================
 onMounted(() => {
   initCanvas()
@@ -1276,8 +1496,13 @@ onMounted(() => {
   // Восстанавливаем внешние штрихи до первого resize/redraw.
   // syncExternalStrokes сам запоминает применённые id — повторного срабатывания watch не будет.
   syncExternalStrokes()
+  // Слой комментатора — тоже до первого resize/redraw.
+  syncExternalCommentator()
 
   handleResize()
+
+  // Штрихи могли прийти уже при монтировании — доска открывается их высотой.
+  nextTick(applyDocumentHeight)
 
   if (containerRef.value) {
     resizeObserver = new ResizeObserver(() => {
@@ -1373,13 +1598,15 @@ function distanceToStroke(x: number, y: number, s: Stroke): number {
 
 // Стирает штрихи, попавшие под круг ластика. Маски не создаёт.
 function eraseStrokesAt(pt: StrokePoint, radius: number) {
+  // Стираем только активный слой: в режиме комментатора чужие штрихи целы.
+  const list = activeStrokes()
   let changed = false
-  for (let i = strokes.length - 1; i >= 0; i--) {
-    const s = strokes[i]!
+  for (let i = list.length - 1; i >= 0; i--) {
+    const s = list[i]!
     // Маски от прошлого режима не трогаем: они не рисуют видимых чернил.
     if (s.eraser) continue
     if (distanceToStroke(pt.x, pt.y, s) > radius + s.size / 2) continue
-    strokes.splice(i, 1)
+    list.splice(i, 1)
     erasedBatch.push(s)
     // Удалённый штрих больше не выделен — иначе подсветка висела бы в ID.
     if (selectedIds.value.has(s.id)) {
@@ -1403,7 +1630,7 @@ function finishEraseGesture() {
   if (removed.length === 0) return
   dropRedoStack()
   pendingRedoId = null
-  redoStack.push(...removed)
+  activeRedoStack().push(...removed)
   emitStrokeUpdate()
 }
 
@@ -1424,9 +1651,11 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
 
 // Ближайший к точке штрих для перетаскивания; null — точка в пустоте.
 // Идём от верхних слоёв: перекрывающиеся штрихи хватаются за тот, что виден.
+// В режиме комментатора берём только его слой: чужие штрихи не хватаются.
 function strokeAtPoint(x: number, y: number): Stroke | null {
-  for (let i = strokes.length - 1; i >= 0; i--) {
-    const s = strokes[i]!
+  const list = activeStrokes()
+  for (let i = list.length - 1; i >= 0; i--) {
+    const s = list[i]!
     const pts = s.points
     if (pts.length === 0) continue
     let best = Number.POSITIVE_INFINITY
@@ -1452,7 +1681,8 @@ function strokesInRect(r: { x1: number, y1: number, x2: number, y2: number }): s
   const bottom = Math.max(r.y1, r.y2)
   const hit: string[] = []
 
-  for (const s of strokes) {
+  // Рамка выделяет только активный слой (штрихи владельца в режиме комментатора не трогаются).
+  for (const s of activeStrokes()) {
     const pts = s.points
     if (pts.length === 0) continue
     // Непрозрачный прямоугольник штриха не заходит в рамку — мимо.
@@ -1496,7 +1726,7 @@ function strokesInRect(r: { x1: number, y1: number, x2: number, y2: number }): s
 // Сдвиг выделенных штрихов по вертикали и горизонтали, px.
 function moveSelectedStrokes(dx: number, dy: number) {
   if (dx === 0 && dy === 0) return
-  for (const s of strokes) {
+  for (const s of activeStrokes()) {
     if (!selectedIds.value.has(s.id)) continue
     for (const p of s.points) {
       p.x += dx
@@ -1521,6 +1751,8 @@ let answerStartSize = 0
 let answerStartHeight = 0
 
 function startAnswerDrag(e: PointerEvent) {
+  // Комментатор «Зону ответа» не двигает: она принадлежит владельцу доски.
+  if (isCommentator.value) return
   if (e.button !== 0) return
   e.preventDefault()
   e.stopPropagation() // не начинать штрих на холсте
@@ -1607,6 +1839,8 @@ function marginFromX(clientX: number): number {
 }
 
 function startMarginDrag(e: PointerEvent) {
+  // Комментатор «поля» не двигает: их положение задаёт владелец доски.
+  if (isCommentator.value) return
   if (e.button !== 0) return
   e.preventDefault()
   e.stopPropagation() // не начинать штрих на холсте
@@ -1666,6 +1900,14 @@ defineExpose({
     for (const ink of extractInkStrokes(input)) {
       strokes.push(deserializeStroke(ink, effectiveSettings.value))
     }
+    // У документа ответа может быть слой commentator_strokes — подтягиваем и его.
+    const doc = Array.isArray(input) ? null : input
+    // Запоминаем высоту доски владельца: она задаёт «пол» комментатора и
+    // стартовую высоту доски (пропсы strokes в test.vue не передаются).
+    loadedOwnerHeight = documentHeightOf(doc ?? undefined)
+    if (doc && Array.isArray(doc.commentator_strokes)) {
+      replaceCommentatorLayer(doc.commentator_strokes)
+    }
     lastAppliedStrokeIds = strokes.map(s => s.id)
     redoStack.length = 0
     pendingRedoId = null
@@ -1676,7 +1918,21 @@ defineExpose({
     redrawAll()
     syncCounters()
     emit('stroke-end', [...strokes])
+    // Загруженный документ задаёт высоту доски (в т.ч. при «тихой» загрузке
+    // из реестра, когда пропсы не менялись и watch не сработает). Высота из
+    // документа (loadedOwnerHeight) применяется сразу и ещё раз на nextTick —
+    // к этому моменту контейнер уже отрисован.
+    applyDocumentHeight()
+    nextTick(applyDocumentHeight)
   },
+  /** Штрихи комментатора (commentator_strokes) в JSON-документе. */
+  getCommentatorStrokes: (asArray = false): InkDocument | InkStroke[] => {
+    const doc = serializeCommentator()
+    return asArray ? doc.strokes : doc
+  },
+  /** Загрузить слой штрихов комментатора — не трогает owner-слой (strokes). */
+  loadCommentatorStrokes: (input: InkDocument | InkStroke[]) => replaceCommentatorLayer(input),
+  clearCommentator: () => replaceCommentatorLayer([]),
   clear: () => {
     strokes.length = 0
     redoStack.length = 0
@@ -1823,7 +2079,7 @@ defineExpose({
     <div
       v-show="marginLine"
       class="wb-margin-line"
-      :class="{ 'is-active': marginDragging }"
+      :class="{ 'is-active': marginDragging, 'is-locked': isCommentator }"
       :style="{ right: `${marginSize}px` }"
       title="Потяните, чтобы изменить поля"
       @pointerdown="startMarginDrag"
@@ -1839,7 +2095,7 @@ defineExpose({
     <div
       v-if="answerZone"
       class="wb-answer-zone"
-      :class="{ 'is-active': answerDragging }"
+      :class="{ 'is-active': answerDragging, 'is-locked': isCommentator }"
       :style="{ top: `${answerSize + answerDragOffset}px` }"
       title="Потяните, чтобы изменить зону ответа"
       @pointerdown="startAnswerDrag"
@@ -1958,6 +2214,11 @@ canvas {
   cursor: ns-resize;
 }
 
+/* Комментатор зону ответа не двигает — курсор не обещает перетаскивание. */
+.wb-answer-zone.is-locked {
+  cursor: default;
+}
+
 /* ==================== Поля тетради ==================== */
 /* Полоса-захват: 12px вокруг линии, чтобы её было удобно тянуть. */
 .wb-margin-line {
@@ -1989,5 +2250,10 @@ canvas {
 .wb-margin-line:hover .wb-margin-bar,
 .wb-margin-line.is-active .wb-margin-bar {
   background: #db2777;
+}
+
+/* Комментатор поля не двигает — курсор не обещает перетаскивание. */
+.wb-margin-line.is-locked {
+  cursor: default;
 }
 </style>
