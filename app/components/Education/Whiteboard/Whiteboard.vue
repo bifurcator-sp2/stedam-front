@@ -1,7 +1,8 @@
 <!-- components/Education/Whiteboard/Whiteboard.vue -->
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick, inject } from 'vue'
 import { useProfile } from '~/composables/useProfile'
+import { COMMENTATOR_RED } from '~/utils/commentatorColor'
 import type { InkDocument, InkStroke } from '~/types/ink'
 
 // Тип настроек
@@ -100,7 +101,7 @@ const props = withDefaults(defineProps<{
   answerZone: false,
   marginLine: false,
   mode: 'owner',
-  commentatorColor: '#000000',
+  commentatorColor: COMMENTATOR_RED,
   commentatorStrokes: undefined,
 })
 
@@ -113,6 +114,11 @@ const ANSWER_SIZE_MIN = 0
 
 // «Поля тетради»: отступ полосы от правого края доски, px. По умолчанию 50.
 const marginSize = defineModel<number>('marginSize', { default: 50 })
+
+// Цвет штрихов комментатора из provide('comment-color'). Проверяющий
+// (GradeRender) кладёт туда цвет оценки задания, test.vue пробрасывает его
+// сюда. Без провайда используется проп commentatorColor (по умолчанию красный).
+const injectedCommentColor = inject<import('vue').Ref<string> | string | null>('comment-color', null)
 
 // Штрихи комментатора (модель commentator_strokes). Двусторонняя привязка
 // (v-model:commentator-strokes) — родитель получает слой комментатора, а при
@@ -191,9 +197,33 @@ const penAngle = computed(() => effectiveSettings.value.penAngle)
 const tiltEnabled = computed(() => effectiveSettings.value.tiltEnabled)
 const penHardness = computed(() => effectiveSettings.value.hardness)
 
-// Цвет штрихов: комментатор пишет строго commentatorColor (родитель передаёт
-// его из общих настроек письма текущего пользователя). Владелец — color.
-const strokeColor = computed(() => (isCommentator.value ? props.commentatorColor : props.color))
+// Цвет штрихов: комментатор пишет цветом из provide('comment-color') (цвет
+// оценки задания), а если провайда нет — пропом commentatorColor (красный).
+// Владелец — color.
+const commenterColor = computed<string>(() => {
+  const raw = injectedCommentColor
+  const v = raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw
+  return typeof v === 'string' && v ? v : props.commentatorColor
+})
+const strokeColor = computed(() => (isCommentator.value ? commenterColor.value : props.color))
+
+// Смена цвета комментариев (например, при движении ползунка оценки): уже
+// нарисованные штрихи комментатора перекрашиваем и перерисовываем. Срабатывает
+// только изменившийся цвет; ластики не трогаем.
+watch(commenterColor, (color) => {
+  if (!color) return
+  let changed = false
+  for (const s of commentatorLayer) {
+    if (s.eraser || s.color === color) continue
+    s.color = color
+    changed = true
+  }
+  if (currentStroke && !currentStroke.eraser && isCommentator.value) {
+    currentStroke.color = color
+    changed = true
+  }
+  if (changed) redrawAll()
+})
 
 const currentBg = computed(() => effectiveSettings.value.bg)
 const bgOpacity = computed(() => effectiveSettings.value.bgOpacity)
@@ -344,7 +374,7 @@ function deserializeStroke(input: InkStroke, settings: Required<InkSettings>): S
     id: input.id || newStrokeId(),
     startedAt: input.startedAt || new Date().toISOString(),
     points,
-    color: input.color ?? (isCommentator.value ? props.commentatorColor : props.color),
+    color: input.color ?? strokeColor.value,
     size: input.size > 0 ? input.size : settings.penSize,
     eraser: Boolean(input.eraser),
     smooth: settings.smoothingEnabled,

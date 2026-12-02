@@ -268,8 +268,12 @@ function handleOutsideClick(e: PointerEvent) {
   closeFlyout()
 }
 
+// Панель остаётся открытой после дропа в урок, чтобы можно было
+// перетащить несколько блоков подряд и видеть «щели» между блоками урока.
+const DROP_CLOSES_FLYOUT = false
+
 function handleDrop() {
-  closeFlyout()
+  if (DROP_CLOSES_FLYOUT) closeFlyout()
 }
 
 onBeforeUnmount(() => {

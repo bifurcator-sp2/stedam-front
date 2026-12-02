@@ -1,7 +1,8 @@
 <!-- app/components/Education/GradeRender.vue -->
 <script setup lang="ts">
-import { computed, provide, watch } from 'vue'
+import { computed, provide, reactive, watch } from 'vue'
 import type { LessonTypeOption } from '~/types/lesson'
+import { gradeMarkColor, normalizeGradeToRuScale } from '~/types/lesson'
 import type { SettingNode } from '~/utils/constructors'
 import type { InkDocument, InkStroke, InkStudentAnswer } from '~/types/ink'
 import type {
@@ -14,6 +15,7 @@ import type {
 import { provideLessonWhiteboards } from '~/composables/useLessonWhiteboards'
 import TaxonomyBreadcrumbs from '~/components/Education/TaxonomyBreadcrumbs.vue'
 import ConstructorBlockRenderer from '~/components/Constructor/BlockRenderer.vue'
+import CommentColorProvider from '~/components/Education/Whiteboard/CommentColorProvider.vue'
 
 const props = withDefaults(defineProps<{
   data: unknown
@@ -390,6 +392,39 @@ const answers = computed<InkDocument[]>(() => {
 watch(answers, (list) => {
   whiteboards.setAnswers(list ?? [])
 }, { immediate: true })
+
+// ==================== Оценки по заданиям ====================
+
+// Оценка преподавателя по каждому блоку-заданию (ключ — localId блока), 0.0…1.0.
+// Пока храним локально: значения уходят в ползунок и окрашивают плашку.
+const subjectiveGrades = reactive<Record<string, number>>({})
+
+// Предварительная оценка — пока жёстко 0.0.
+const PRE_GRADE = 0.0
+
+// Оценка задания из локального состояния (по умолчанию 0.5).
+const DEFAULT_GRADE = 0.5
+
+// Под капотом grade хранится как 0.0…1.0.
+function gradeFor(localId: string): number {
+  return subjectiveGrades[localId] ?? DEFAULT_GRADE
+}
+
+// Отображение: 0.0…1.0 → 0.0…5.0 с округлением до 1 знака после запятой.
+function gradeDisplay(localId: string): string {
+  return normalizeGradeToRuScale(gradeFor(localId)).toFixed(1)
+}
+
+// Цвет оценки — те же механизмы, что и в learn/index.vue: 0..1 → оценка 0..5
+// с округлением вверх до цвета (gradeMarkColor).
+function gradeColor(localId: string): string {
+  return gradeMarkColor(normalizeGradeToRuScale(gradeFor(localId)))
+}
+
+function setGrade(localId: string, value: number) {
+  const v = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+  subjectiveGrades[localId] = Math.round(v * 100) / 100
+}
 </script>
 
 <template>
@@ -436,18 +471,85 @@ watch(answers, (list) => {
   <!-- Последовательность блоков урока из снапшота, по порядку.
        Режим только просмотра обеспечивает provide('lesson-mode', 'learn'). -->
   <div class="mt-4 flex flex-col gap-4">
-    <ConstructorBlockRenderer
+    <div
       v-for="block in blocks"
       :key="block.localId"
-      :code="block.code"
-      :id="block.id"
-      :is-test="block.isTest"
-      :block-local-id="block.localId"
-      :whiteboard-height="block.whiteboardHeight"
-      mode="body"
-      model-name="lesson_blocks"
-      :allow-drag-and-drop="false"
-      v-model:settings="block.settings"
-    />
+      class="flex flex-col"
+    >
+      <!-- Задание с доской: цвет комментариев = цвет оценки задания. -->
+      <CommentColorProvider :color="gradeColor(block.localId)">
+        <ConstructorBlockRenderer
+          :code="block.code"
+          :id="block.id"
+          :is-test="block.isTest"
+          :block-local-id="block.localId"
+          :whiteboard-height="block.whiteboardHeight"
+          mode="body"
+          model-name="lesson_blocks"
+          :allow-drag-and-drop="false"
+          v-model:settings="block.settings"
+        />
+      </CommentColorProvider>
+
+      <!-- Плашка оценки под блоком-заданием (is_test). -->
+      <div
+        v-if="block.isTest"
+        class="flex items-center gap-3 rounded-b-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3 py-2 text-xs"
+      >
+        <!-- Слева — сложность задания -->
+        <ConstructorComplexitySelector
+          :model-value="block.complexity ?? null"
+          readonly
+          compact
+          class="shrink-0"
+        />
+
+        <!-- Посередине — предварительная оценка -->
+        <span class="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+          <span>Предварительная оценка:</span>
+          <span class="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+            {{ PRE_GRADE.toFixed(1) }}
+          </span>
+        </span>
+
+        <!-- Справа — оценка преподавателя (ползунок 0.0…1.0) -->
+        <div class="ml-auto flex items-center gap-2">
+          <span class="text-slate-500 dark:text-slate-400">Оценка преподавателя:</span>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            :value="gradeFor(block.localId)"
+            :style="{ '--_slider-color': gradeColor(block.localId) }"
+            class="h-1.5 w-28 cursor-pointer appearance-none rounded-full outline-none
+                   [&::-webkit-slider-thumb]:appearance-none
+                   [&::-webkit-slider-thumb]:h-4
+                   [&::-webkit-slider-thumb]:w-4
+                   [&::-webkit-slider-thumb]:rounded-full
+                   [&::-webkit-slider-thumb]:border-2
+                   [&::-webkit-slider-thumb]:border-[var(--ui-bg,#fff)]
+                   [&::-webkit-slider-thumb]:bg-[var(--_slider-color)]
+                   [&::-webkit-slider-thumb]:shadow-[0_1px_3px_rgba(0,0,0,0.15)]
+                   [&::-moz-range-thumb]:h-4
+                   [&::-moz-range-thumb]:w-4
+                   [&::-moz-range-thumb]:rounded-full
+                   [&::-moz-range-thumb]:border-2
+                   [&::-moz-range-thumb]:border-[var(--ui-bg,#fff)]
+                   [&::-moz-range-thumb]:bg-[var(--_slider-color)]
+                   [&::-moz-range-track]:bg-transparent
+                   bg-slate-200 dark:bg-slate-700"
+            :aria-label="'Оценка преподавателя'"
+            @input="setGrade(block.localId, Number(($event.target as HTMLInputElement).value))"
+          >
+          <span
+            class="w-10 shrink-0 rounded-md px-1.5 py-0.5 text-center font-mono font-semibold tabular-nums text-white"
+            :style="{ backgroundColor: gradeColor(block.localId) }"
+          >
+            {{ gradeDisplay(block.localId) }}
+          </span>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

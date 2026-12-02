@@ -6,7 +6,7 @@ import Whiteboard from '~/components/Education/Whiteboard/Whiteboard.vue'
 import type { InlineEditBinding } from '~/directives/inlineEdit'
 import type { SettingNode } from '~/utils/constructors'
 import { useLessonWhiteboard, type WhiteboardHandle, type WhiteboardVisualHeight } from '~/composables/useLessonWhiteboards'
-import { useProfile } from '~/composables/useProfile'
+import { COMMENTATOR_RED } from '~/utils/commentatorColor'
 import type { InkDocument } from '~/types/ink'
 
 const props = withDefaults(defineProps<{
@@ -39,8 +39,6 @@ const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
 // Режим прохождения: доску ответа можно растянуть по высоте (ручка Whiteboard).
 const isLearner = computed(() => lessonMode.value === 'learn')
 
-const { userData } = useProfile()
-
 // Режим доски: владелец пишет ответ обычным образом, комментатор — только свои
 // штрихи поверх чужих (модель commentator_strokes). Режим задаёт проверяющий
 // (GradeRender) через provide('commentator-mode'); иначе доска — владельца.
@@ -50,33 +48,18 @@ const whiteboardMode = computed<'owner' | 'commentator'>(() =>
 )
 const isCommentator = computed(() => whiteboardMode.value === 'commentator')
 
-// Цвет штрихов комментатора — из общих настроек письма текущего пользователя.
-// Строго красный: цвет в настройках, если он красный, иначе стандартный красный.
-const COMMENTATOR_RED = '#e11d48'
-const inkColor = computed<string | undefined>(() => {
-  const raw = (userData.value?.settings?.ink as { color?: unknown } | undefined)?.color
-  return typeof raw === 'string' && isRed(raw) ? raw : COMMENTATOR_RED
+// Цвет штрихов комментатора задаёт проверяющий (GradeRender) через
+// provide('comment-color') — он берётся из цвета оценки задания. Без провайда
+// (обычный просмотр) комментарии остаются красными. Цвет берём как есть —
+// это может быть любой цвет (не только красный), т.к. это цвет оценки.
+const providedCommentColor = inject<Ref<string> | string | null>('comment-color', null)
+const inkColor = computed<string>(() => {
+  const raw = providedCommentColor
+  const v = raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw
+  return typeof v === 'string' && v.trim() ? v : COMMENTATOR_RED
 })
-
-// Красный (в HSV): тон около 0° с широким допуском, достаточная насыщенность.
-function isRed(color: string): boolean {
-  const m = /^#?([0-9a-fA-F]{6})$/.exec(color.trim())
-  if (!m) return false
-  const n = parseInt(m[1]!, 16)
-  const r = (n >> 16) & 255
-  const g = (n >> 8) & 255
-  const b = n & 255
-  const max = Math.max(r, g, b)
-  const min = Math.min(r, g, b)
-  if (max === 0 || max - min < 100) return false
-  const hue = max === r
-    ? ((g - b) / (max - min)) * 60
-    : max === g
-      ? ((b - r) / (max - min) + 2) * 60
-      : ((r - g) / (max - min) + 4) * 60
-  const h = (hue + 360) % 360
-  return h <= 20 || h >= 340
-}
+// Перепровайдим цвет для вложенной Whiteboard под тем же ключом.
+provide('comment-color', inkColor)
 
 // Проверяющий (GradeRender): показываем эталонное решение вне редактора.
 const showSolutions = inject<Ref<boolean>>('show-solutions', ref(false))

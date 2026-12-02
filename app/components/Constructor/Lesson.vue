@@ -274,6 +274,14 @@ function moveBlockDown(localId: string) {
 // ==================== Drag-and-drop ====================
 
 const dragOverIndex = ref<number | null>(null)
+// Активен ли сейчас перетаскиваемый блок (задан источник в window.__draggedBlockSource).
+// Пока drag идёт — показываем все «щели» для дропа между блоками.
+const isDragActive = computed(() => dragOverIndex.value !== null)
+
+// Классы «щели» между блоками: активная (под курсором), подсказка (во время drag), скрытая.
+const activeDropClass = 'relative z-10 h-3 rounded-md bg-[var(--ui-primary,#3b82f6)]/25 border-2 border-dashed border-[var(--ui-primary,#3b82f6)] shadow-[0_0_8px_rgba(59,130,246,0.45)]'
+const idleDropClass = 'relative h-2 rounded-md bg-[var(--ui-primary,#3b82f6)]/10 border border-dashed border-[var(--ui-primary,#3b82f6)]/70 transition-all duration-150'
+const hiddenDropClass = 'h-0 overflow-hidden'
 
 async function handleDropAtIndex(index: number, source: DraggedBlockSource | null, force: boolean = false) {
   if (props.mode === 'learn' || props.isReadOnly) return
@@ -373,12 +381,6 @@ function handleDrop(e: DragEvent) {
   dragOverIndex.value = null
 }
 
-function onDragOver(index: number, e: DragEvent) {
-  if (!getDraggedSource()) return
-  e.preventDefault()
-  dragOverIndex.value = index
-}
-
 function onBlockDragOver(index: number, e: DragEvent) {
   if (!getDraggedSource()) return
   e.preventDefault()
@@ -395,15 +397,48 @@ function onBlockDragOver(index: number, e: DragEvent) {
   }
 }
 
+// Дроп на свободную область между блоками (или по краям урока):
+// позиция вставки вычисляется по координате курсора относительно блоков.
+function onZoneDragOver(e: DragEvent) {
+  if (!getDraggedSource()) return
+  e.preventDefault()
+
+  const zone = e.currentTarget as HTMLElement | null
+  if (!zone) return
+
+  const wrappers = Array.from(zone.querySelectorAll<HTMLElement>('.block-wrapper'))
+  // Без блоков — вставка в начало.
+  if (wrappers.length === 0) {
+    dragOverIndex.value = 0
+    return
+  }
+
+  let idx = wrappers.length
+  for (let i = 0; i < wrappers.length; i++) {
+    const rect = wrappers[i]!.getBoundingClientRect()
+    const mid = rect.top + rect.height / 2
+    if (e.clientY < mid) {
+      idx = i
+      break
+    }
+  }
+  dragOverIndex.value = idx
+}
+
+// Единый обработчик ухода: и для «щелей» между блоками, и для всей зоны урока.
+// Уход в дочерний элемент не сбрасывает подсветку, иначе она мигает.
+function onDragLeave(e: DragEvent) {
+  const current = e.currentTarget as HTMLElement | null
+  const next = e.relatedTarget as Node | null
+  if (current && next && current.contains(next)) return
+  dragOverIndex.value = null
+}
+
 function onDropEmpty(e: DragEvent) {
   if (!getDraggedSource()) return
   e.preventDefault()
   const source = getDraggedSource()
   handleDropAtIndex(0, source)
-  dragOverIndex.value = null
-}
-
-function onDragLeave() {
   dragOverIndex.value = null
 }
 
@@ -633,6 +668,8 @@ defineExpose({
     ref="contentRef"
     class="relative flex flex-col gap-4 min-h-full"
     @focusin="handleFocusIn"
+    @dragend="clearDragOver"
+    @drop="clearDragOver"
   >
     <div class="flex flex-col gap-2">
       <input
@@ -747,37 +784,55 @@ defineExpose({
       </span>
     </div>
 
-    <VueDraggable
+    <div
       v-else
+      data-drop-zone
+      class="relative rounded-xl px-1 py-1 transition-colors"
+      :class="isDragActive ? 'bg-[var(--ui-primary-muted,rgba(59,130,246,0.06))] shadow-[inset_0_0_0_2px_rgba(59,130,246,0.45)]' : ''"
+      @dragover="onZoneDragOver"
+      @dragleave="onDragLeave"
+      @drop="handleDrop"
+    >
+    <VueDraggable
       v-model="lesson.blocks"
       :animation="200"
       handle=".drag-handle"
       ghost-class="block-ghost"
       chosen-class="block-chosen"
       drag-class="block-drag"
-      class="flex flex-col min-h-[100px]"
+      class="flex flex-col min-h-[100px] gap-1"
       :filter="'[data-drop-zone]'"
       :disabled="isReadOnly || mode === 'learn'"
-      @dragleave="onDragLeave"
     >
       <template #default>
+        <!-- «Щель» в начале списка (dragOverIndex === 0) -->
         <div
+          key="slot-start"
           data-drop-zone
-          class="relative rounded transition-all duration-150 pointer-events-auto"
-          :class="dragOverIndex === 0
-            ? 'h-8 my-1 bg-[var(--ui-primary-muted,rgba(59,130,246,0.15))] border-2 border-dashed border-[var(--ui-primary,#3b82f6)]'
-            : 'h-0 overflow-hidden'"
-          @dragover="onDragOver(0, $event)"
+          class="relative transition-all duration-150 pointer-events-auto"
+          :class="dragOverIndex === 0 ? activeDropClass : hiddenDropClass"
+          @dragover.prevent.stop
           @dragleave="onDragLeave"
-          @drop="handleDrop"
+          @drop.stop="handleDrop"
         />
 
         <template v-for="(block, index) in lesson.blocks" :key="block.localId">
           <div
-            class="relative"
-            @dragover="onBlockDragOver(index, $event)"
-            @drop="handleDrop"
+            data-drop-zone
+            class="relative transition-all duration-150 pointer-events-auto"
+            :class="dragOverIndex === index ? activeDropClass : (isDragActive ? idleDropClass : hiddenDropClass)"
+            @dragover.prevent.stop
+            @dragleave="onDragLeave"
+            @drop.stop="handleDrop"
           >
+            <span
+              v-if="isDragActive"
+              class="absolute inset-0 flex items-center justify-center text-[11px] font-medium leading-none text-[var(--ui-primary,#3b82f6)]"
+              :class="dragOverIndex === index ? 'opacity-100' : 'opacity-0'"
+            >Переместить сюда</span>
+          </div>
+
+          <div class="relative">
             <LessonBlockWrapper
               :active="props.activeBlockLocalId === block.localId"
               :draggable="true"
@@ -836,19 +891,26 @@ defineExpose({
             />
           </div>
 
+          <!-- Слот после последнего блока -->
           <div
+            v-if="index === lesson.blocks.length - 1"
             data-drop-zone
-            class="relative rounded transition-all duration-150 pointer-events-auto"
-            :class="dragOverIndex === index + 1
-              ? 'h-8 my-1 bg-[var(--ui-primary-muted,rgba(59,130,246,0.15))] border-2 border-dashed border-[var(--ui-primary,#3b82f6)]'
-              : 'h-0 overflow-hidden'"
-            @dragover="onDragOver(index + 1, $event)"
+            class="relative transition-all duration-150 pointer-events-auto"
+            :class="dragOverIndex === lesson.blocks.length ? activeDropClass : (isDragActive ? idleDropClass : hiddenDropClass)"
+            @dragover.prevent.stop
             @dragleave="onDragLeave"
-            @drop="handleDrop"
-          />
+            @drop.stop="handleDrop"
+          >
+            <span
+              v-if="isDragActive"
+              class="absolute inset-0 flex items-center justify-center text-[11px] font-medium leading-none text-[var(--ui-primary,#3b82f6)]"
+              :class="dragOverIndex === lesson.blocks.length ? 'opacity-100' : 'opacity-0'"
+            >Переместить сюда</span>
+          </div>
         </template>
       </template>
     </VueDraggable>
+    </div>
 
     <!-- Оверлей для isReadOnly -->
     <div
