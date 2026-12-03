@@ -92,6 +92,12 @@ const props = withDefaults(defineProps<{
    * синхронизируются при изменении массива.
    */
   commentatorStrokes?: InkDocument | InkStroke[]
+  /**
+   * Только чтение: доска рисует чужие штрихи владельца и комментатора, но не
+   * принимает ввод и не тянет «Зону ответа»/«поля»/высоту. Инструменты и
+   * undo/redo скрыты.
+   */
+  readonly?: boolean
 }>(), {
   color: '#000000',
   hideToolbar: false,
@@ -103,6 +109,7 @@ const props = withDefaults(defineProps<{
   mode: 'owner',
   commentatorColor: COMMENTATOR_RED,
   commentatorStrokes: undefined,
+  readonly: false,
 })
 
 // Позиция линии «Зона ответа»: расстояние (px) от верхнего края доски.
@@ -129,6 +136,8 @@ const commentatorStrokes = defineModel<InkDocument | InkStroke[] | undefined>('c
 
 // Режим комментатора: свои штрихи рисуются поверх чужих и не трогают их.
 const isCommentator = computed(() => props.mode === 'commentator')
+// Только чтение: рисуем чужие штрихи, ввод и инструменты отключены.
+const isReadonly = computed(() => props.readonly === true)
 
 // Ширина доски: граница отступа считается от неё, поэтому ресайз доски
 // должен пересчитывать предел.
@@ -995,6 +1004,7 @@ function onCanvasDblClick(e: MouseEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
+  if (isReadonly.value) return
   if ((e.target as HTMLElement).closest('.wb-toolbar')) return
   if ((e.target as HTMLElement).closest('.wb-resize-handle')) return
   if (moveMode.value) return onMoveModePointerDown(e)
@@ -2008,7 +2018,7 @@ defineExpose({
   <div
     ref="containerRef"
     class="relative w-full h-full overflow-hidden select-none bg-default"
-    :class="{ 'wb-resizing': resizing, 'wb-answer-dragging': answerDragging }"
+    :class="{ 'wb-resizing': resizing, 'wb-answer-dragging': answerDragging, 'wb-readonly': isReadonly }"
     style="touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none;"
   >
     <div class="absolute inset-0 pointer-events-none transition-opacity duration-200" :style="bgStyle"></div>
@@ -2028,6 +2038,7 @@ defineExpose({
 
     <!-- Undo / redo -->
     <div
+      v-if="!isReadonly"
       class="wb-toolbar absolute top-2 left-2 z-50 flex items-center gap-1.5 rounded-lg border border-default bg-default/90 p-1 shadow-sm backdrop-blur-sm"
       @pointerdown.stop
     >
@@ -2055,7 +2066,7 @@ defineExpose({
 
     <!-- Тулбар -->
     <div
-      v-if="!hideToolbar"
+      v-if="!hideToolbar && !isReadonly"
       class="wb-toolbar absolute top-2 right-2 z-50 flex items-center gap-1.5 rounded-lg border border-default bg-default/90 p-1 shadow-sm backdrop-blur-sm"
       @pointerdown.stop
     >
@@ -2109,7 +2120,7 @@ defineExpose({
     <div
       v-show="marginLine"
       class="wb-margin-line"
-      :class="{ 'is-active': marginDragging, 'is-locked': isCommentator }"
+      :class="{ 'is-active': marginDragging, 'is-locked': isCommentator || isReadonly }"
       :style="{ right: `${marginSize}px` }"
       title="Потяните, чтобы изменить поля"
       @pointerdown="startMarginDrag"
@@ -2125,7 +2136,7 @@ defineExpose({
     <div
       v-if="answerZone"
       class="wb-answer-zone"
-      :class="{ 'is-active': answerDragging, 'is-locked': isCommentator }"
+      :class="{ 'is-active': answerDragging, 'is-locked': isCommentator || isReadonly }"
       :style="{ top: `${answerSize + answerDragOffset}px` }"
       title="Потяните, чтобы изменить зону ответа"
       @pointerdown="startAnswerDrag"
@@ -2140,7 +2151,7 @@ defineExpose({
 
     <!-- Ручка изменения высоты (тянем за нижнюю границу) -->
     <div
-      v-if="resizable"
+      v-if="resizable && !isReadonly"
       class="wb-resize-handle"
       title="Потяните, чтобы изменить высоту"
       @pointerdown="startResize"
@@ -2157,6 +2168,11 @@ defineExpose({
 <style scoped>
 canvas {
   cursor: crosshair;
+}
+
+/* Только чтение: холст без курсора-пера, ввод отключён. */
+.wb-readonly canvas {
+  cursor: default;
 }
 
 .wb-resize-handle {

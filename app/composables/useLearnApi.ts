@@ -28,6 +28,8 @@ export interface LearnSnapshotBlock {
   code: string | null
   order: number
   is_proc: boolean
+  /** Блок-задание (белая доска ответа). Бэкенд отдаёт его в снапшоте. */
+  is_test?: boolean
   resolver_path: string | null
   complexity: number | null
   settings: LearnSnapshotNode | LearnSnapshotNode[] | null
@@ -106,6 +108,33 @@ export interface LearnTaxonomyNode {
 }
 
 /** Прохождение «моих» пользователей (GET /teacher/learns). */
+/**
+ * Результат предварительной оценки одного задания (grade.pre_grade_info).
+ * order — тот же order, что у блока-задания/теста.
+ */
+export interface LearnPreGradeInfo {
+  order: number
+  complexity?: number | null
+  score: number
+  confidence: number
+  comment?: string | null
+  tokens?: number | null
+}
+
+/** Оценка прохождения (learn.grade). */
+export interface LearnGrade {
+  id?: number
+  learn_id?: number
+  pre_grade?: number | null
+  pre_grade_confidence?: number | null
+  pre_grade_coverage?: number | null
+  grade?: number | null
+  grader_user_id?: number | null
+  grader_comment?: string | null
+  status?: LearnStatus | string | null
+  pre_grade_info?: LearnPreGradeInfo[] | null
+}
+
 export interface LearnResource {
   id: number
   user_id?: number
@@ -118,10 +147,13 @@ export interface LearnResource {
   /** Дата последней смены статуса. */
   status_date?: string | null
   schedule_date?: string | null
-  /** Оценка (ставит проверяющий). */
-  grade?: number | null
   /** Предварительная оценка. */
   pre_grade?: number | null
+  /**
+   * Оценка преподавателя. Бэкенд отдаёт либо число, либо объект LearnGrade
+   * с результатами предварительной проверки по заданиям (pre_grade_info).
+   */
+  grade?: number | LearnGrade | null
   graded_by?: number | null
   complete_date?: string | null
   archived_at?: string | null

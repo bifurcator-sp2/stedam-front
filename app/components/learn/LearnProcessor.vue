@@ -526,8 +526,9 @@ function toBlockModel(b: LearnSnapshotBlock, origin: string): LessonBlockModel {
     settings,
     images: [],
     files: [],
-    // is_proc — генеративная (процедурная) задача; наличие test — блок с заданием.
-    isTest: b.is_proc || hasTestNode,
+    // Флаг блока-задания берём у бэкенда (is_test в снапшоте) — он точный.
+    // hasTestNode — фолбэк для старых снапшотов без флага: наличие узла test.
+    isTest: b.is_test === true || b.is_proc || hasTestNode,
     isProc: b.is_proc,
     complexity: b.complexity ?? null
   }

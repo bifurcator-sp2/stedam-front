@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useLearnApi } from '~/composables/useLearnApi'
+import { gradeMarkColor, normalizeGradeToRuScale } from '~/types/lesson'
 import type {
   LearnResource,
   LearnTaxonomyNode,
@@ -361,14 +362,18 @@ function formatDate(iso?: string | null): string {
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
 }
 
-function formatScore(value?: number | null): string {
-  if (value === null || value === undefined) return '—'
-  return String(value)
+// Предварительная оценка (0.0…1.0); null — нет данных.
+function preGradeOf(learn: LearnResource): number | null {
+  const v = learn.pre_grade
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
 
-// «pre_grade / grade» — предварительная и итоговая оценка.
-function formatGrades(learn: LearnResource): string {
-  return `${formatScore(learn.pre_grade)} / ${formatScore(learn.grade)}`
+// Итоговая оценка преподавателя (0.0…1.0): grade может быть числом или объектом.
+function gradeOf(learn: LearnResource): number | null {
+  const g = typeof learn.grade === 'object' && learn.grade !== null
+    ? learn.grade.grade
+    : learn.grade
+  return typeof g === 'number' && Number.isFinite(g) ? g : null
 }
 
 function goToPage(page: number) {
@@ -516,9 +521,27 @@ function openLearn(learn: LearnResource) {
                 </span>
               </div>
 
-              <span class="font-mono text-base font-semibold text-slate-700 dark:text-slate-200">
-                {{ formatGrades(learn) }}
-              </span>
+              <div class="flex items-center justify-center gap-1">
+                <span
+                  class="inline-flex min-w-10 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums"
+                  :class="preGradeOf(learn) === null
+                    ? 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400'
+                    : 'text-white'"
+                  :style="preGradeOf(learn) === null ? undefined : { backgroundColor: gradeMarkColor(normalizeGradeToRuScale(preGradeOf(learn)!)) }"
+                >
+                  {{ preGradeOf(learn) === null ? '—' : normalizeGradeToRuScale(preGradeOf(learn)!).toFixed(1) }}
+                </span>
+                <span class="text-[10px] text-slate-400">/</span>
+                <span
+                  class="inline-flex min-w-10 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold tabular-nums"
+                  :class="gradeOf(learn) === null
+                    ? 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400'
+                    : 'text-white'"
+                  :style="gradeOf(learn) === null ? undefined : { backgroundColor: gradeMarkColor(normalizeGradeToRuScale(gradeOf(learn)!)) }"
+                >
+                  {{ gradeOf(learn) === null ? '—' : normalizeGradeToRuScale(gradeOf(learn)!).toFixed(1) }}
+                </span>
+              </div>
               <span class="text-[10px] uppercase tracking-wide text-slate-400">
                 предв. / итог
               </span>

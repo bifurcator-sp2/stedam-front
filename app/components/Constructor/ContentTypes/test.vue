@@ -567,6 +567,7 @@ function onUpdateChildNode(updatedNode: SettingNode) {
                 color="#000000"
                 :mode="whiteboardMode"
                 :commentator-color="inkColor"
+                :readonly="!canEdit && !isCommentator && !isLearner"
                 :resizable="isLearner || isCommentator"
                 :min-height="MIN_BOARD_HEIGHT"
                 answer-zone

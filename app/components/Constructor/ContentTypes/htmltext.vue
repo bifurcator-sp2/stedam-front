@@ -59,9 +59,14 @@ const renderedHtml = computed(() => renderVideos(renderFormulas(htmlValue.value)
 const activeId = useState<string | null>('htmltext-active-id', () => null)
 const myId = ref<string>('')
 
-// Запрещаем открывать редактор в режиме learn
+// Режим оценки (GradeRender) отдаёт 'edit' ради доски ответа, но редактирование
+// содержимого там запрещено — редактор не открываем (как в random.vue).
+const gradingMode = inject<Ref<boolean>>('grading-mode', ref(false))
+
+// Запрещаем открывать редактор в режиме learn и в режиме оценки
 const showEditor = computed(() => {
   if (lessonMode.value === 'learn') return false
+  if (gradingMode.value) return false
   return props.editable && activeId.value === myId.value
 })
 
@@ -83,6 +88,7 @@ const toolbarStyle = ref<Record<string, string>>({
 
 function onRootClick(e: MouseEvent) {
   if (lessonMode.value === 'learn') return // Блокируем в режиме прохождения
+  if (gradingMode.value) return // Блокируем в режиме оценки
   if (!props.editable) return
   if (!myId.value) return
 

@@ -28,8 +28,14 @@ const { renderVideos } = useVideoEmbed()
 
 const lessonMode = inject<Ref<'edit' | 'learn'>>('lesson-mode', ref('edit'))
 
-// Разрешаем редактирование только в режиме edit
-const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
+// Режим оценки (GradeRender) отдаёт 'edit' ради доски ответа — правку текста
+// inline-edit в нём запрещаем, чтобы проверяющий не менял содержимое блоков.
+const gradingMode = inject<Ref<boolean>>('grading-mode', ref(false))
+
+// Разрешаем редактирование только в режиме edit (и не в режиме оценки)
+const canEdit = computed(() =>
+  props.editable && lessonMode.value === 'edit' && !gradingMode.value,
+)
 
 // ==================== Резолв пути ====================
 

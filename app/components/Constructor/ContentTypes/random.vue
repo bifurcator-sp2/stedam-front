@@ -35,6 +35,11 @@ const route = useRoute()
 const lessonMode = inject<Ref<'edit' | 'learn'>>('lesson-mode', ref('edit'))
 const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
 
+// Режим оценки (GradeRender) также отдаёт 'edit' — но только ради доски ответа.
+// Панель настроек и генерацию в нём не показываем, только условие (если есть).
+const gradingMode = inject<Ref<boolean>>('grading-mode', ref(false))
+const canGenerate = computed(() => canEdit.value && !gradingMode.value)
+
 // ─── Проброс контекста ──────────────────────────────────────────────────
 const lessonTaxonomyIds = inject<Ref<number[]>>('lesson-taxonomy-ids', ref([]))
 const taskComplexity = inject<Ref<number | null>>('task-complexity', ref(null))
@@ -196,6 +201,7 @@ function updateParams(patch: Record<string, any>) {
 }
 
 async function generateTask() {
+  if (!canGenerate.value) return
   loading.value = true
   error.value = null
   task.value = null
@@ -457,7 +463,7 @@ const contentBorderStyle = computed(() => {
   <div class="flex w-full flex-col">
     <!-- ═══════════════ НАСТРОЙКИ (только в редакторах) ═══════════════ -->
     <div
-      v-if="canEdit"
+      v-if="canGenerate"
       class="flex flex-col gap-4  border-2 border-dashed border-primary/25 bg-primary/[0.02] p-4 mb-4"
     >
       <div
