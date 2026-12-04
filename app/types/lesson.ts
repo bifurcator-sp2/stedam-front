@@ -187,6 +187,8 @@ export interface LessonGrade {
   // 0.0 … 1.0
   grade: number
   status: string
+  // id прохождения (/learns/{id}) — для перехода к просмотру оценки.
+  learn_id?: number | null
 }
 
 // Нормализация 0.0…1.0 в шкалу 0.0…5.0 с округлением до 1 знака.
@@ -198,11 +200,11 @@ export function normalizeGradeToRuScale(value: number): number {
 // Цвет по округлению вверх до целой оценки: 1 — чёрный, 2 — красный,
 // 3 — оранжевый, 4 — зелёный, 5 — самый яркий зелёный.
 export const RU_GRADE_MARK_COLORS: Record<1 | 2 | 3 | 4 | 5, string> = {
-  1: '#000000',
-  2: '#dc2626',
-  3: '#f97316',
+  1: '#4b3021',
+  2: '#a43737',
+  3: '#9f6840',
   4: '#1689a3',
-  5: '#00e676',
+  5: '#197d3c',
 }
 
 export function gradeMarkColor(mark: number): string {

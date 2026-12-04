@@ -37,8 +37,8 @@ onBeforeUnmount(() => {
 
 // Обычное (нормализованное) значение или точное float в момент нажатия.
 const display = computed<string>(() => {
-  // Пока идёт нажатие — показываем исходное значение как есть (0.0…1.0).
-  if (pressed.value && hasValue.value) return String(Number(props.value))
+  // Пока идёт нажатие — показываем исходное значение (0.0…1.0) до 3 знаков.
+  if (pressed.value && hasValue.value) return Number(props.value).toFixed(3)
   return normalizeGradeToRuScale(Number(props.value)).toFixed(1)
 })
 

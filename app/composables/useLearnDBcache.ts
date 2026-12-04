@@ -61,6 +61,11 @@ export interface LearnRecord {
   questions: LearnQuestion[]
   /** По документу на доску; высота доски — в whiteboard_height каждого документа. */
   answers: LearnAnswer[]
+  /**
+   * Штрихи-комментарии преподавателя по заданиям ({ order, comment_strokes }).
+   * order — order блока-задания, по нему комментарии кладутся на доску.
+   */
+  grader_comment?: unknown[]
   complete_date: string | null
   archived_at: string | null
   created_at: string
@@ -235,6 +240,35 @@ export const useLearnDBcache = () => {
     }
   }
 
+  // Обновляет только поле grader_comment в записи learns ([user_id, id]).
+  // Пустой массив комментариев запись не затирает: нечего сохранять.
+  // Если записи ещё нет — создаём её. Мягко: ошибки IndexedDB не всплывают наружу.
+  async function updateLearnGraderComment(
+    userId: number,
+    learnId: number,
+    graderComment: unknown[],
+  ): Promise<void> {
+    if (!graderComment.length) return
+    try {
+      const db = await openDb()
+      const existing = await new Promise<LearnRecord | null>((resolve, reject) => {
+        const tx = db.transaction(LEARN_STORE, 'readonly')
+        const request = tx.objectStore(LEARN_STORE).get([userId, learnId])
+        request.onsuccess = () => resolve((request.result as LearnRecord | undefined) ?? null)
+        request.onerror = () => reject(request.error)
+      })
+
+      const record = (existing ?? {
+        id: learnId,
+        user_id: userId,
+      } as LearnRecord)
+
+      await writeRecord(LEARN_STORE, { ...record, user_id: userId, id: learnId, grader_comment: graderComment })
+    } catch {
+      // Не смогли обновить кэш — не мешаем сохранению.
+    }
+  }
+
   // Удаляет прохождение из кэша (таблица learns, ключ [user_id, id]).
   // Снапшот урока (lesson_snapshots) не трогаем: он не зависит от прохождения.
   // Мягко: ошибки IndexedDB не всплывают наружу.
@@ -242,5 +276,5 @@ export const useLearnDBcache = () => {
     return deleteRecords(LEARN_STORE, [[userId, learnId]])
   }
 
-  return { getSnapshot, putSnapshot, getLearn, putLearn, getAnswers, updateLearnAnswers, deleteLearn }
+  return { getSnapshot, putSnapshot, getLearn, putLearn, getAnswers, updateLearnAnswers, updateLearnGraderComment, deleteLearn }
 }

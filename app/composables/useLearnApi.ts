@@ -59,6 +59,12 @@ export interface LearnSnapshotResponse {
 export interface LearnSaveResponse {
   learn_id: number
   saved: boolean
+  /**
+   * Штрихи-комментарии преподавателя по заданиям (как в начале прохождения).
+   * order — order блока-задания, по нему комментарии кладутся на доску.
+   * Могут прийти JSON-строкой (json_decode на бэке не удался).
+   */
+  grader_comment?: LearnGraderComment[] | string | null
 }
 
 // Ответ POST /learns/{learn}/done — LearnResource (см. LearnController::markDone).
@@ -74,6 +80,12 @@ export interface LearnBeginResponse {
   id?: number
   learn_id?: number
   learn?: number
+  /**
+   * Штрихи-комментарии преподавателя по заданиям — прямо в корне ответа
+   * POST /learn/begin (тот же формат, что в корне GET /learns/{id}).
+   * Могут прийти JSON-строкой (json_decode на бэке не удался).
+   */
+  grader_comment?: LearnGraderComment[] | string | null
   data?: LearnBeginResponse
 }
 
@@ -119,6 +131,28 @@ export interface LearnPreGradeInfo {
   confidence: number
   comment?: string | null
   tokens?: number | null
+  /** Ошибка предварительной оценки задания (например, недоступен сервис модели). */
+  error?: string | null
+}
+
+/**
+ * Оценка преподавателя по одному заданию, сохранённая на сервере после проверки
+ * (grade.grade_info). order — тот же order, что у блока-задания/теста.
+ */
+export interface LearnGradeInfo {
+  order: number
+  /** Оценка преподавателя по заданию, 0…1. */
+  grade?: number | null
+  comment?: string | null
+}
+
+/**
+ * Штрихи-комментарии преподавателя по одному заданию (grade.grader_comment).
+ * order совпадает с order блока-задания — по нему комментарии кладутся на доску.
+ */
+export interface LearnGraderComment {
+  order: number
+  comment_strokes: InkStroke[]
 }
 
 /** Оценка прохождения (learn.grade). */
@@ -130,9 +164,17 @@ export interface LearnGrade {
   pre_grade_coverage?: number | null
   grade?: number | null
   grader_user_id?: number | null
-  grader_comment?: string | null
+  /**
+   * Штрихи-комментарии преподавателя по заданиям. Бэкенд отдаёт массив
+   * { order, comment_strokes }, где order — order блока-задания, а
+   * comment_strokes — штрихи (InkStroke). Старые прохождения могли хранить
+   * строку — тип допускает и её.
+   */
+  grader_comment?: LearnGraderComment[] | string | null
   status?: LearnStatus | string | null
   pre_grade_info?: LearnPreGradeInfo[] | null
+  /** Оценки преподавателя по заданиям, сохранённые после проверки (status graded). */
+  grade_info?: LearnGradeInfo[] | null
 }
 
 export interface LearnResource {
@@ -200,6 +242,22 @@ function serializeSnapshotData(
   data: LearnSnapshotData | string,
 ): LearnSnapshotData | string {
   return typeof data === 'string' ? data : JSON.stringify(data)
+}
+
+// Приводит grader_comment к массиву { order, comment_strokes }: JSON-строку
+// разбираем, всё, что не похоже на комментарий, отбрасываем.
+function graderCommentOf(raw: unknown): LearnGraderComment[] {
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch { return [] }
+  }
+  if (!Array.isArray(raw)) return []
+
+  return raw.filter(
+    (item): item is LearnGraderComment =>
+      !!item && typeof item === 'object'
+      && Number.isFinite(Number((item as LearnGraderComment).order))
+      && Array.isArray((item as LearnGraderComment).comment_strokes),
+  )
 }
 
 export const useLearnApi = () => {
@@ -326,13 +384,24 @@ export const useLearnApi = () => {
       return { learn_id: learnId, saved: true }
     }
 
-    await api.patch<LearnSaveResponse>(
+    const response = await api.patch<LearnSaveResponse>(
       '/learn/save',
       { learn_id: learnId, answers: payload },
       { silent: false },
     )
 
-    return { learn_id: learnId, saved: true }
+    // Сервер вернул штрихи-комментарии преподавателя — кладём их в кэш,
+    // чтобы они не потерялись между перезагрузками. Вызывающий код кладёт
+    // их на доски сам.
+    if (userId !== null) {
+      await dbCache.updateLearnGraderComment(userId, learnId, graderCommentOf(response?.grader_comment))
+    }
+
+    return {
+      learn_id: response?.learn_id ?? learnId,
+      saved: response?.saved ?? true,
+      grader_comment: response?.grader_comment ?? null,
+    }
   }
 
   // Полезная нагрузка ответов ровно та же, что уходит в POST /learn/save:

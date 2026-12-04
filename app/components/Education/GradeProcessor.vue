@@ -1,13 +1,15 @@
 <!-- app/components/Education/GradeProcessor.vue -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { LearnSnapshotBlock } from '~/composables/useLearnApi'
+import type { LearnSnapshotBlock, LearnGradeInfo } from '~/composables/useLearnApi'
 import { gradeMarkColor } from '~/types/lesson'
 import GradeRender from '~/components/Education/GradeRender.vue'
+import type { InkStroke } from '~/types/ink'
 
 const props = defineProps<{ id: number | string }>()
 
 const api = useApi()
+const toast = useToast()
 
 const data = ref<unknown>(null)
 const pending = ref(true)
@@ -32,19 +34,47 @@ watch(() => props.id, (id) => load(id), { immediate: true })
 
 // ==================== Попап подтверждения оценки ====================
 
+/** Штрихи-комментарии преподавателя по одному заданию (order = order блока). */
+interface GraderComment {
+  order: number
+  comment_strokes: InkStroke[]
+}
+
 /**
  * Полезная нагрузка события grade-pressed из GradeRender.vue:
- * блоки урока (RenderBlock), итоговая оценка урока в шкале 0.0…5.0
- * и текст предупреждения (null — предупреждать не о чем).
+ * блоки урока (RenderBlock), итоговая оценка урока в шкале 0.0…5.0,
+ * текст предупреждения (null — предупреждать не о чем) и штрихи-комментарии
+ * преподавателя на досках.
  */
 interface GradePressedPayload {
   blocks: LearnSnapshotBlock[]
+  /** Оценка в баллах 0.0…5.0 — для отображения. */
   grade: number
+  /** Нормализованная оценка 0..1 — реальное значение для отправки. */
+  grade_normalized: number
   warning: string | null
+  grader_comment: GraderComment[]
+  /** Оценки преподавателя по каждому заданию (order + grade 0…1). */
+  grade_info: LearnGradeInfo[]
 }
+
+// Ссылка на GradeRender: при открытии попапа перечитываем у него актуальные
+// штрихи комментариев (преподаватель мог дорисовать их после клика).
+const gradeRenderRef = ref<InstanceType<typeof GradeRender> | null>(null)
 
 // Итоговая оценка, для которой открыт попап (0.0…5.0); null — попап закрыт.
 const gradeConfirmGrade = ref<number | null>(null)
+// Нормализованная оценка 0..1 — отправляется на сервер без пересчёта.
+const gradeConfirmNormalized = ref<number>(0)
+// Текущие штрихи-комментарии преподавателя (живут независимо от попапа:
+// автосохранение идёт и после закрытия попапа, без оценки).
+const currentComments = ref<GraderComment[]>([])
+// Снимок комментариев в попапе — уходит вместе с оценкой при подтверждении.
+const gradeConfirmComment = ref<GraderComment[]>([])
+// Оценки преподавателя по заданиям — уходят вместе с оценкой при подтверждении.
+const gradeConfirmInfo = ref<LearnGradeInfo[]>([])
+// Идёт отправка оценки — блокируем повторное нажатие.
+const gradeSaving = ref(false)
 // Текст предупреждения для открытого попапа (null — выводить нечего).
 const gradeConfirmWarning = ref<string | null>(null)
 const gradeConfirmEl = ref<HTMLElement | null>(null)
@@ -54,25 +84,138 @@ const confirmGradeValue = computed<number>(() =>
   Math.round((gradeConfirmGrade.value ?? 0) * 10) / 10,
 )
 
+// Статус прохождения из загруженного ответа (in_progress / done / graded).
+const learnStatus = computed<string | null>(() => {
+  const status = (data.value as { status?: unknown } | null)?.status
+  return typeof status === 'string' ? status : null
+})
+
+// Ученик ещё не завершил работу: оценивать нельзя, но комментарии на досках
+// оставлять можно — они сохраняются автоматически.
+const isInProgress = computed<boolean>(() => learnStatus.value === 'in_progress')
+
+// Оценивать можно только завершённую работу (done): in_progress ещё нельзя,
+// graded уже оценён. Кнопка GradeRender доступна только в done, здесь — защита.
+const canGrade = computed<boolean>(() => learnStatus.value === 'done')
+
 // Цвет итоговой оценки — та же шкала, что в GradeRender (0.0…5.0 → gradeMarkColor).
 const confirmGradeColor = computed<string>(() => gradeMarkColor(confirmGradeValue.value))
 
-function openGradeConfirm({ grade, warning }: GradePressedPayload) {
+function openGradeConfirm({ grade, grade_normalized, warning, grader_comment, grade_info }: GradePressedPayload) {
   gradeConfirmGrade.value = grade
+  gradeConfirmNormalized.value = grade_normalized
   gradeConfirmWarning.value = warning
+  gradeConfirmInfo.value = grade_info ?? []
+  // Штрихи из payload — запасной вариант; актуальные перечитываем из живых досок.
+  const comments = gradeRenderRef.value?.getGraderComment() ?? grader_comment ?? []
+  gradeConfirmComment.value = comments
+  currentComments.value = comments
   // Фокус на модалку, чтобы Esc срабатывал без клика по ней.
   nextTick(() => gradeConfirmEl.value?.focus())
 }
 
 function closeGradeConfirm() {
+  if (gradeSaving.value) return
   gradeConfirmGrade.value = null
   gradeConfirmWarning.value = null
+  gradeConfirmComment.value = []
+  gradeConfirmInfo.value = []
 }
 
-// Сохранение итоговой оценки (API появится позже).
-function confirmGrade() {
-  gradeConfirmGrade.value = null
-  gradeConfirmWarning.value = null
+// ==================== Автосохранение штрихов комментариев ====================
+
+// Идёт отправка штрихов комментариев — не запускаем вторую параллельно.
+const commentSaving = ref(false)
+// Пришло изменение во время отправки: после ответа отправим ещё раз.
+let commentDirty = false
+
+// Отправка штрихов комментариев: POST /learns/{learn}/save-comments.
+// Ошибки 4xx сервер отдаёт с { message } (например, «You are not the teacher
+// of this student») — показываем их в тосте. silent, чтобы вместо сообщения
+// сервера не выводился общий заголовок ошибки. Одинаковый текст глушим, чтобы
+// автосохранение не спамило тостами на каждом штрихе.
+let lastCommentError = ''
+
+function showCommentSaveError(error: any) {
+  const status: number | undefined = error?.status ?? error?.response?.status
+  const message = error?.data?.message ?? error?.data?.error ?? error?.message
+  if (typeof message !== 'string' || !message.trim()) return
+  if (message === lastCommentError) return
+  lastCommentError = message
+
+  toast.add({
+    title: status === 403 || status === 401 ? 'Доступ запрещён' : 'Комментарии не сохранены',
+    description: message,
+    color: 'error',
+    icon: 'i-lucide-circle-x',
+  })
+}
+
+async function saveComments(comments: GraderComment[]) {
+  if (commentSaving.value) {
+    commentDirty = true
+    return
+  }
+  commentSaving.value = true
+  try {
+    await api.post(
+      `/learns/${props.id}/save-comments`,
+      { grader_comment: comments },
+      { silent: true },
+    )
+    // Успешное сохранение сбрасывает «глушилку»: та же ошибка покажется снова.
+    lastCommentError = ''
+  } catch (error: any) {
+    showCommentSaveError(error)
+  } finally {
+    commentSaving.value = false
+    if (commentDirty) {
+      commentDirty = false
+      saveComments(currentComments.value)
+    }
+  }
+}
+
+// Штрихи комментариев на досках изменились (GradeRender эмитит с дебонсом
+// 0.2 сек). Незаметно сохраняем их без оценки; попап тоже уведомляем, если открыт.
+// Эмит приходит и при инициализации доски документами ответов (с пометками из
+// begin), поэтому неизменный набор повторно не сохраняем.
+function onGraderCommentChanged({ grader_comment }: { grader_comment: GraderComment[] }) {
+  const next = grader_comment ?? []
+  const same = JSON.stringify(next) === JSON.stringify(currentComments.value)
+  currentComments.value = next
+  if (gradeConfirmGrade.value !== null) gradeConfirmComment.value = currentComments.value
+  if (!same) saveComments(currentComments.value)
+}
+
+// Сохранение итоговой оценки: POST /learns/{learn}/grade.
+// Баллы в попапе (0.0…5.0) — только отображение; на сервер уходит нормализованная
+// оценка 0..1 из GradeRender как есть, комментарий — штрихи по order.
+async function confirmGrade() {
+  if (gradeSaving.value || gradeConfirmGrade.value === null || !canGrade.value) return
+  gradeSaving.value = true
+  //console.log('grade', gradeConfirmNormalized.value, 'grader_comment', JSON.stringify(gradeConfirmComment.value));
+  try {
+    await api.post(
+      `/learns/${props.id}/grade`,
+      {
+        grade: gradeConfirmNormalized.value,
+        grader_comment: gradeConfirmComment.value,
+        grade_info: gradeConfirmInfo.value,
+      },
+    )
+    // Успех — попап закрываем, прохождение перечитываем (статус graded).
+    gradeConfirmGrade.value = null
+    gradeConfirmWarning.value = null
+    gradeConfirmComment.value = []
+    gradeConfirmInfo.value = []
+    // Перечитываем прохождение (статус graded) — не блокируем закрытие попапа.
+    void load(props.id)
+  } catch {
+    // Ошибку показал useApi (тост). Попап оставляем открытым для повтора.
+  } finally {
+    gradeSaving.value = false
+  }
 }
 
 // Закрытие модалки по Esc.
@@ -87,12 +230,27 @@ function onGradeConfirmKeydown(e: KeyboardEvent) {
       <div v-if="error" class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]">
         Не удалось загрузить прохождение
       </div>
-      <GradeRender
-        v-else-if="data != null"
-        :data="data"
-        mode="grade"
-        @grade-pressed="openGradeConfirm"
-      />
+      <template v-else-if="data != null">
+        <!-- Ученик ещё не завершил работу: оценивать нельзя, комментарии — можно. -->
+        <div
+          v-if="isInProgress"
+          class="mb-2 flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200"
+        >
+          <UIcon name="i-lucide-clock-alert" class="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Ученик ещё не завершил работу — оценить её пока нельзя.
+            Комментарии в ответах ученика оставлять можно: они сохраняются автоматически.
+          </span>
+        </div>
+        <GradeRender
+          :key="String(props.id)"
+          ref="gradeRenderRef"
+          :data="data"
+          mode="grade"
+          @grade-pressed="openGradeConfirm"
+          @grader-comment-changed="onGraderCommentChanged"
+        />
+      </template>
     </LoadingOverlay>
   </div>
 
@@ -135,18 +293,20 @@ function onGradeConfirmKeydown(e: KeyboardEvent) {
         <div class="mt-5 flex justify-end gap-2">
           <button
             type="button"
-            class="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            class="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60"
+            :disabled="gradeSaving"
             @click="closeGradeConfirm"
           >
             Отмена
           </button>
           <button
             type="button"
-            class="rounded-lg px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 active:opacity-80"
+            class="rounded-lg px-4 py-2 text-sm font-semibold text-white transition-opacity hover:opacity-90 active:opacity-80 disabled:opacity-60"
             :style="{ backgroundColor: confirmGradeColor }"
+            :disabled="gradeSaving"
             @click="confirmGrade"
           >
-            Сохранить оценку
+            {{ gradeSaving ? 'Сохраняем…' : 'Сохранить оценку' }}
           </button>
         </div>
       </div>

@@ -137,7 +137,24 @@ const commentatorStrokes = defineModel<InkDocument | InkStroke[] | undefined>('c
 // Режим комментатора: свои штрихи рисуются поверх чужих и не трогают их.
 const isCommentator = computed(() => props.mode === 'commentator')
 // Только чтение: рисуем чужие штрихи, ввод и инструменты отключены.
+// Переход в чтение обрывает незавершённый жест: иначе отпускание указателя
+// после смены режима дорисовало бы штрих, начатый раньше.
 const isReadonly = computed(() => props.readonly === true)
+watch(isReadonly, (readonly) => {
+  if (!readonly) return
+  drawing = false
+  currentIsErasing = false
+  erasingStrokes = false
+  erasedBatch = []
+  currentPointerId = null
+  currentStroke = null
+  lastInk = null
+  paintedIdx = 0
+  stabilizerState = null
+  leaveMoveMode()
+  redrawAll()
+  setInteraction(false)
+})
 
 // Ширина доски: граница отступа считается от неё, поэтому ресайз доски
 // должен пересчитывать предел.
@@ -794,6 +811,13 @@ function emitCommentatorStrokes() {
   const doc = serializeCommentator()
   commentatorStrokes.value = doc
   emit('commentatorStrokes', doc)
+  notifyCommentatorChange()
+}
+
+// Подписчики на изменение слоя комментатора (см. onCommentatorChange в API).
+const commentatorListeners = new Set<() => void>()
+function notifyCommentatorChange() {
+  for (const cb of commentatorListeners) cb()
 }
 
 // Стирает скрытые (отменённые) штрихи — они пропадают, как только пользователь
@@ -1056,6 +1080,7 @@ function onPointerDown(e: PointerEvent) {
 }
 
 function onPointerMove(e: PointerEvent) {
+  if (isReadonly.value) return
   if (!canvasRef.value) return
   if (moveMode.value) return onMoveModePointerMove(e)
   const { x, y } = getCoordinates(e)
@@ -1100,6 +1125,7 @@ function onPointerMove(e: PointerEvent) {
 }
 
 function onPointerUp(e: PointerEvent) {
+  if (isReadonly.value) return
   if (moveMode.value) return onMoveModePointerUp(e)
   if (!canvasRef.value || !ctx) return
   if (e.pointerId !== currentPointerId) return
@@ -1144,6 +1170,7 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function onPointerCancel(e: PointerEvent) {
+  if (isReadonly.value) return
   if (moveMode.value) return onMoveModePointerUp(e)
   if (e.pointerId !== currentPointerId) return
 
@@ -1181,6 +1208,7 @@ function onPointerCancel(e: PointerEvent) {
 }
 
 function onPointerEnter(e: PointerEvent) {
+  if (isReadonly.value) return
   isPointerInside.value = true
   setInteraction(true) // ★ Курсор зашел на холст (даже без клика)
   if (moveMode.value) return onMoveModePointerMove(e)
@@ -1326,7 +1354,7 @@ watch(
 
 function startResize(e: PointerEvent) {
   const el = containerRef.value
-  if (!el || e.button !== 0) return
+  if (isReadonly.value || !el || e.button !== 0) return
   e.preventDefault()
   e.stopPropagation() // не начинать штрих на холсте
 
@@ -1503,6 +1531,9 @@ function replaceCommentatorLayer(input: InkDocument | InkStroke[]) {
   commentatorRedoStack.length = 0
   redrawAll()
   syncCounters()
+  // Слой перезаписан программно (загрузка из реестра) — подписчикам изменений
+  // комментария важно узнать об этом, чтобы перечитать штрихи.
+  notifyCommentatorChange()
 }
 
 function syncExternalCommentator() {
@@ -1792,7 +1823,7 @@ let answerStartHeight = 0
 
 function startAnswerDrag(e: PointerEvent) {
   // Комментатор «Зону ответа» не двигает: она принадлежит владельцу доски.
-  if (isCommentator.value) return
+  if (isReadonly.value || isCommentator.value) return
   if (e.button !== 0) return
   e.preventDefault()
   e.stopPropagation() // не начинать штрих на холсте
@@ -1880,7 +1911,7 @@ function marginFromX(clientX: number): number {
 
 function startMarginDrag(e: PointerEvent) {
   // Комментатор «поля» не двигает: их положение задаёт владелец доски.
-  if (isCommentator.value) return
+  if (isReadonly.value || isCommentator.value) return
   if (e.button !== 0) return
   e.preventDefault()
   e.stopPropagation() // не начинать штрих на холсте
@@ -1973,6 +2004,11 @@ defineExpose({
   /** Загрузить слой штрихов комментатора — не трогает owner-слой (strokes). */
   loadCommentatorStrokes: (input: InkDocument | InkStroke[]) => replaceCommentatorLayer(input),
   clearCommentator: () => replaceCommentatorLayer([]),
+  /** Подписка на изменение слоя комментатора (рисование, undo/redo). Возвращает отписку. */
+  onCommentatorChange: (cb: () => void): (() => void) => {
+    commentatorListeners.add(cb)
+    return () => { commentatorListeners.delete(cb) }
+  },
   clear: () => {
     strokes.length = 0
     redoStack.length = 0
@@ -1985,8 +2021,9 @@ defineExpose({
     syncCounters()
     emit('stroke-end', [])
   },
-  undo: doUndo,
-  redo: doRedo,
+  // В режиме только чтения история не меняется: доска отражает чужую работу.
+  undo: () => (isReadonly.value ? false : doUndo()),
+  redo: () => (isReadonly.value ? false : doRedo()),
   toDataURL: () => canvasRef.value?.toDataURL() ?? '',
   getImage,
   /** Текущая отрисованная высота доски (CSS px, 0 — если ещё не смонтирована). */

@@ -1,6 +1,7 @@
 <!-- app/components/Education/GradeRender.vue -->
+<!-- Режим просмотра включается автоматически для не-teacher и для собственного документа. -->
 <script setup lang="ts">
-import { computed, provide, reactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, watch } from 'vue'
 import type { LessonTypeOption } from '~/types/lesson'
 import { gradeMarkColor, normalizeGradeToRuScale } from '~/types/lesson'
 import type { SettingNode } from '~/utils/constructors'
@@ -12,6 +13,7 @@ import type {
   LearnSnapshotData,
   LearnUser,
   LearnPreGradeInfo,
+  LearnGradeInfo,
 } from '~/composables/useLearnApi'
 import { provideLessonWhiteboards } from '~/composables/useLessonWhiteboards'
 import TaxonomyBreadcrumbs from '~/components/Education/TaxonomyBreadcrumbs.vue'
@@ -32,21 +34,128 @@ const props = withDefaults(defineProps<{
   mode?: 'read-only' | 'grade'
   /** Устаревший флаг режима комментирования (совместимость). */
   commentatorMode?: boolean
+  /**
+   * Штрихи-комментарии преподавателя, уже известные родителю раньше загрузки
+   * (например, из корня ответа POST /learn/begin). Используются, только если
+   * в самом ответе /learns/{id} (learn.grader_comment) их нет.
+   */
+  initialGraderComment?: GraderComment[] | null
 }>(), {
   mode: 'read-only',
   commentatorMode: false,
+  initialGraderComment: null,
 })
-
-// Эффективный режим: старый commentatorMode трактуется как 'grade'.
-const effectiveMode = computed<'read-only' | 'grade'>(() =>
-  props.mode === 'grade' || props.commentatorMode ? 'grade' : 'read-only',
-)
-const isGradeMode = computed(() => effectiveMode.value === 'grade')
 
 const learn = computed<LearnResource>(() => props.data as LearnResource)
 
+// Текущий пользователь и проверка роли teacher — для доступа к оцениванию.
+const { hasRole: authHasRole, user: authUser } = useAuth()
+
+// Оценивать может только преподаватель: не teacher — всегда только просмотр.
+const isTeacher = computed<boolean>(() => authHasRole('teacher'))
+
+// Ученик не может оценивать собственную работу (user_id документа = текущий пользователь).
+const isOwnDocument = computed<boolean>(() => {
+  const learnUserId = learn.value?.user_id
+  const currentId = authUser.value?.id
+  if (learnUserId == null || currentId == null) return false
+  return Number(learnUserId) === Number(currentId)
+})
+
+// Администратор видит текст ошибки предварительной оценки.
+const isAdmin = computed<boolean>(() => authHasRole('admin'))
+
+// Документ уже оценён (status === 'graded') — оценивать больше нельзя,
+// поэтому даже режим 'grade' переводим в просмотр.
+const isLessonGraded = computed<boolean>(() => learn.value?.status === 'graded')
+
+// Эффективный режим: не teacher или своя работа — всегда 'read-only'.
+// Старый commentatorMode трактуется как 'grade'.
+const effectiveMode = computed<'read-only' | 'grade'>(() => {
+  if (!isTeacher.value || isOwnDocument.value) return 'read-only'
+  return (props.mode === 'grade' || props.commentatorMode) && !isLessonGraded.value
+    ? 'grade'
+    : 'read-only'
+})
+const isGradeMode = computed(() => effectiveMode.value === 'grade')
+
 // Урок пройден (status === 'done') — только тогда преподаватель его оценивает.
 const isLessonDone = computed<boolean>(() => learn.value?.status === 'done')
+
+// Документ предварительно оценён (grade.status === 'pre_graded').
+const isGradePreGraded = computed<boolean>(() => preGradeStatus.value === 'pre_graded')
+
+// Пользователь-проверяющий (grade.grader_user) для подписи «ожидает оценки преподавателем».
+const graderUser = computed<LearnUser | null>(() => {
+  const grade = learn.value?.grade
+  if (!grade || typeof grade !== 'object') return null
+  const grader = (grade as { grader_user?: LearnUser | null }).grader_user
+  return grader && typeof grader === 'object'
+    ? { ...grader, name: userFullName(grader) }
+    : null
+})
+
+// Реальная оценка от преподавателя (итоговая), а не только предварительная.
+const hasTeacherGrade = computed<boolean>(() => finalGradeValue.value !== null)
+
+// Отдельный пункт «Предварительная оценка» внизу показываем только в режиме
+// просмотра (не 'grade') и когда реального ответа преподавателя ещё нет.
+const showPreGradeOnly = computed<boolean>(() =>
+  !isGradeMode.value && !hasTeacherGrade.value,
+)
+
+// Статус предварительной оценки документа (grade.status): pending / pre_grading / failed.
+const preGradeStatus = computed<string | null>(() => {
+  const grade = learn.value?.grade
+  if (!grade || typeof grade !== 'object') return null
+  const status = (grade as { status?: unknown }).status
+  return typeof status === 'string' ? status : null
+})
+
+// Уверенность общей предварительной оценки (grade.pre_grade_confidence) — в проценты.
+const preGradeConfidenceOverall = computed<string | null>(() => {
+  const grade = learn.value?.grade
+  if (!grade || typeof grade !== 'object') return null
+  const confidence = (grade as { pre_grade_confidence?: unknown }).pre_grade_confidence
+  if (!Number.isFinite(Number(confidence))) return null
+  return `${Math.round(Number(confidence) * 100)}%`
+})
+
+// Варнинг над шапкой, пока документ (done) ещё не прошёл предварительную оценку.
+// null — предупреждать не о чем.
+const preGradeWarning = computed<{ tone: 'warn' | 'error', text: string } | null>(() => {
+  if (!isLessonDone.value) return null
+  switch (preGradeStatus.value) {
+    case 'pending':
+      return { tone: 'warn', text: 'Документ ждет предварительной оценки.' }
+    case 'pre_grading':
+      return { tone: 'warn', text: 'Идет предварительная оценка документа.' }
+    case 'failed':
+      return { tone: 'error', text: 'Предварительная оценка документа не удалась.' }
+    default:
+      return null
+  }
+})
+
+// Изменения штрихов комментариев сохраняем/эмитим только в статусах
+// in_progress и done (в других статусах прохождение не редактируется).
+const canSaveComments = computed<boolean>(() => {
+  const status = learn.value?.status
+  return status === 'in_progress' || status === 'done'
+})
+
+// Предварительная оценка работы (0.0…1.0); null — нет данных.
+const preGradeValue = computed<number | null>(() => {
+  const v = learn.value?.pre_grade
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+})
+
+// Итоговая оценка преподавателя (0.0…1.0): grade может быть числом или объектом.
+const finalGradeValue = computed<number | null>(() => {
+  const g = learn.value?.grade
+  const value = typeof g === 'object' && g !== null ? g.grade : g
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+})
 
 // ==================== Шапка ====================
 
@@ -405,6 +514,60 @@ function toInkDocument(raw: unknown): InkDocument {
   return doc
 }
 
+// ==================== Штрихи-комментарии преподавателя (learn.grader_comment) ====================
+
+/**
+ * Штрихи-комментарии преподавателя из сохранённого прохождения: массив
+ * { order, comment_strokes }, где order — order блока-задания. Бэкенд отдаёт
+ * их в grader_comment — в КОРНЕ ответа /learns/{id} и в корне POST /learn/begin
+ * (раньше жили в
+ * student_answer, затем в learn.grade.grader_comment). Может прийти JSON-строкой —
+ * разбираем; старая строка без массива игнорируется.
+ */
+function parseGraderComment(raw: unknown): GraderComment[] {
+  if (!raw) return []
+  let value: unknown = raw
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (item): item is GraderComment =>
+      !!item && typeof item === 'object'
+      && Number.isFinite(Number((item as GraderComment).order))
+      && Array.isArray((item as GraderComment).comment_strokes),
+  )
+}
+
+// Штрихи-комментарии, известные родителю раньше загрузки (begin):
+// пришли уже разобранными, но на всякий случай прогоняем через тот же разбор.
+const initialGraderComment = computed<GraderComment[]>(() =>
+  parseGraderComment(props.initialGraderComment ?? []),
+)
+
+// Карта order → comment_strokes: по ней раскладываем комментарии по доскам.
+// Основной источник — grader_comment в корне ответа /learns/{id};
+// если там пусто, берём комментарии, переданные родителем (из begin).
+const storedGraderComment = computed<Map<number, InkStroke[]>>(() => {
+  const raw = (learn.value as { grader_comment?: unknown } | null)?.grader_comment
+  const parsed = parseGraderComment(raw)
+  const map = new Map<number, InkStroke[]>()
+  for (const item of parsed.length ? parsed : initialGraderComment.value) {
+    map.set(Number(item.order), item.comment_strokes)
+  }
+  return map
+})
+
+// comment_strokes задания по его order (пусто — комментариев нет).
+function storedCommentStrokes(order: number | null | undefined): InkStroke[] {
+  if (order == null) return []
+  return storedGraderComment.value.get(Number(order)) ?? []
+}
+
 // Ответы в порядке досок. Реестр сопоставляет ответы доскам по индексу в
 // getWhiteboards(), где присутствуют ТОЛЬКО блоки-задания (их доски), а не все
 // блоки урока. Поэтому берём ответы лишь блоков-заданий в порядке следования —
@@ -413,7 +576,16 @@ const answers = computed<InkDocument[]>(() => {
   const testBlocks = sortedBlocks.value.filter(isTestBlock)
   return testBlocks.map((b, i) => {
     const test = testForBlock(b, i)
-    return toInkDocument(test?.student_answer ?? null)
+    const doc = toInkDocument(test?.student_answer ?? null)
+    // Сохранённые комментарии преподавателя (grader_comment в корне) кладём слоем
+    // commentator_strokes, чтобы доска открылась уже с пометками. Сначала порядок
+    // теста — им же пользуется и graderComment при сохранении.
+    const order = Number(test?.order ?? b.order)
+    const stored = storedCommentStrokes(order)
+    if (!doc.commentator_strokes?.length && stored.length) {
+      doc.commentator_strokes = stored
+    }
+    return doc
   })
 })
 
@@ -463,15 +635,68 @@ function preGradeComment(block: LearnSnapshotBlock): string | null {
   return preGradeFor(block)?.comment || null
 }
 
+// Документ предварительно оценён (есть pre_grade или данные по заданиям).
+const isPreGraded = computed<boolean>(() => {
+  const grade = learn.value?.grade
+  if (grade && typeof grade === 'object') {
+    const pre = (grade as { pre_grade?: unknown }).pre_grade
+    if (pre != null) return true
+  }
+  return preGradeInfo.value.length > 0
+})
+
+// Предварительная оценка задания недоступна (нет числовой оценки или пришла ошибка) —
+// при этом сам документ предварительно оценён. Для такого задания вместо
+// комментария к предварительной оценке показываем предупреждение.
+function preGradeMissing(block: LearnSnapshotBlock): boolean {
+  if (!isPreGraded.value) return false
+  const info = preGradeFor(block)
+  if (info?.error) return true
+  return preGradeScore(block) === null
+}
+
+// Ошибка предварительной оценки задания (для администратора): текст от сервиса.
+function preGradeError(block: LearnSnapshotBlock): string | null {
+  return preGradeFor(block)?.error || null
+}
+
 // Блок в шаблоне — это RenderBlock (с localId и признаком isTest).
 type GradeBlock = RenderBlock
+
+// Сохранённые оценки преподавателя по заданиям (grade.grade_info).
+const gradeInfo = computed<LearnGradeInfo[]>(() => {
+  const grade = learn.value?.grade
+  if (!grade || typeof grade !== 'object') return []
+  const info = grade.grade_info
+  return Array.isArray(info) ? info : []
+})
+
+// Сохранённая оценка преподавателя по order блока (null — не сохранилась).
+function savedGradeFor(block: GradeBlock): number | null {
+  const info = gradeInfo.value.find(i => Number(i.order) === Number(block.order))
+  const grade = info?.grade
+  return Number.isFinite(grade) ? Number(grade) : null
+}
+
+// Документ оценён преподавателем (grade.status === 'graded').
+const isGradeGraded = computed<boolean>(() => preGradeStatus.value === 'graded')
+
+// Оценка задания не сохранилась: документ оценён, но grade_info по заданию пуст.
+function gradeMissing(block: GradeBlock): boolean {
+  return isGradeGraded.value && savedGradeFor(block) === null
+}
 
 // Оценка задания из локального состояния; до правки — предварительная оценка.
 const DEFAULT_GRADE = 0.5
 
 // Под капотом grade хранится как 0.0…1.0.
+// Приоритет: сохранённая оценка (status graded) → правка преподавателя →
+// предварительная оценка → значение по умолчанию.
 function gradeFor(block: GradeBlock): number {
-  return subjectiveGrades[block.localId] ?? preGradeScore(block) ?? DEFAULT_GRADE
+  return savedGradeFor(block)
+    ?? subjectiveGrades[block.localId]
+    ?? preGradeScore(block)
+    ?? DEFAULT_GRADE
 }
 
 // Цвет оценки — те же механизмы, что и в learn/index.vue: 0..1 → оценка 0..5
@@ -631,11 +856,21 @@ onBeforeUnmount(() => {
 })
 
 /**
- * Детализация расчёта — только из ответа сервера (истина — сервер).
+ * Стационарный расчёт для таблицы «Методика предварительного оценивания»:
+ * показатели из pre_grade_estimate, пришедшего с сервера в ответе /learns/{id}
+ * (grade.pre_grade_estimate). Правки ползунков преподавателя на него НЕ влияют.
+ * Если стационарный ответ не пришёл — берём текущий расчёт (без запроса).
+ */
+const staticEstimate = computed<PreGradeEstimateResponse | null>(() =>
+  initialEstimate.value ?? preGradeEstimate.value,
+)
+
+/**
+ * Детализация расчёта для таблицы — только из стационарного ответа сервера.
  * Пусто, пока сервер не ответил.
  */
 const gradeBreakdown = computed(() => {
-  const estimate = preGradeEstimate.value
+  const estimate = staticEstimate.value
   const rows: WeightedGradeRow[] = (estimate?.rows ?? []).map(row => ({
     localId: blocks.value.find(b => Number(b.order) === Number(row.order))?.localId ?? `order-${row.order}`,
     order: row.order,
@@ -657,8 +892,15 @@ const gradeBreakdown = computed(() => {
   }
 })
 
-// Итоговая оценка в шкале 0.0…5.0 (по умолчанию — средневзвешенная с сервера).
-const lessonGradeDefault = computed<number>(() => gradeBreakdown.value.ruScore)
+// Рекомендованная итоговая оценка в шкале 0.0…5.0: средневзвешенная с сервера
+// по текущему расчёту (preGradeEstimate), т.е. реагирует на правки ползунков
+// заданий. Пока преподаватель не двигал итоговый ползунок — он встаёт сюда.
+const lessonGradeDefault = computed<number>(() => {
+  const score = preGradeEstimate.value?.score
+  return score !== null && score !== undefined && Number.isFinite(score)
+    ? normalizeGradeToRuScale(score)
+    : gradeBreakdown.value.ruScore
+})
 
 // Итоговая оценка, выставленная преподавателем (0.0…5.0); по умолчанию —
 // средневзвешенное по заданиям.
@@ -673,6 +915,9 @@ const lessonGradeValue = computed<number>(() => {
 // Цвет итоговой оценки — та же шкала, что у оценок заданий.
 const lessonGradeColor = computed<string>(() => gradeMarkColor(lessonGradeValue.value))
 
+// Преподаватель ещё не двигал итоговый ползунок — оценка рекомендованная.
+const isLessonGradeRecommended = computed<boolean>(() => !teacherEditedFinalGrade.value)
+
 function setLessonGrade(value: number) {
   // Преподаватель сам выставляет итог — больше не пересчитываем его с сервера.
   teacherEditedFinalGrade.value = true
@@ -681,10 +926,10 @@ function setLessonGrade(value: number) {
 }
 
 // Все оценки блоков точно совпадают с предварительными — предупреждаем в попапе,
-// что преподаватель ничего не поправил (согласился с моделью). Если он сам
-// изменил итоговую оценку — предупреждение не нужно.
+// что преподаватель ничего не поправил (согласился с моделью). Проверяем только
+// факт совпадения оценок заданий с pre_grade: ни правка ползунков заданий, ни
+// выставление итоговой не должны убирать предупреждение.
 const allGradesMatchPreGrade = computed<boolean>(() => {
-  if (teacherEditedFinalGrade.value) return false
   const testBlocks = blocks.value.filter(b => b.isTest)
   if (!testBlocks.length) return false
   return testBlocks.every((block) => {
@@ -701,6 +946,76 @@ const gradeWarning = computed<string | null>(() =>
     : null,
 )
 
+// ==================== Нормализованная оценка для отправки (0..1) ====================
+
+// Итоговая оценка в исходном виде (0.0…5.0, без округления шага ползунка).
+const lessonGradeRaw = computed<number>(() => lessonGrade.value ?? lessonGradeDefault.value)
+
+// Нормализованная оценка 0..1 — реальный float, из которого получаются баллы
+// (баллы в попапе = 0..1 × 5). Без округления: отправляем то, что посчитал сервер
+// или выставил преподаватель, а 5-балльная цифра — лишь отображение.
+const lessonGradeNormalized = computed<number>(() => {
+  const v = Number.isFinite(lessonGradeRaw.value) ? lessonGradeRaw.value : 0
+  return Math.min(1, Math.max(0, v / 5))
+})
+
+// ==================== Градерский комментарий (commentator_strokes) ====================
+
+/**
+ * Штрихи-комментарии преподавателя по одному заданию. order точно совпадает
+ * с order блока-задания — по нему комментарии соотносятся с досками.
+ */
+interface GraderComment {
+  order: number
+  comment_strokes: InkStroke[]
+}
+
+// Штрихи комментария берём у живой доски в реестре (как штрихи ученика).
+// testIndex — позиция задания среди блоков-заданий; доски регистрируются в
+// этом же порядке (см. answers), поэтому индекс совпадает.
+function commentStrokesFor(testIndex: number): InkStroke[] {
+  const wb = whiteboards.getWhiteboards()[testIndex]
+  if (!wb?.getCommentatorStrokes) return []
+  const doc = wb.getCommentatorStrokes() as InkDocument
+  return Array.isArray(doc?.strokes) ? doc.strokes : []
+}
+
+// Комментарии преподавателя по блокам-заданиям. order сверяем с order строк
+// (pre_grade_info / testsWithAnswers), чтобы штрихи точно легли на своё задание.
+const graderComment = computed<GraderComment[]>(() => {
+  const testBlocks = sortedBlocks.value.filter(isTestBlock)
+  const result: GraderComment[] = []
+  testBlocks.forEach((block, i) => {
+    const order = Number(testForBlock(block, i)?.order ?? block.order)
+    if (!Number.isFinite(order)) return
+    const strokes = commentStrokesFor(i)
+    if (!strokes.length) return
+    result.push({ order, comment_strokes: strokes })
+  })
+  return result
+})
+
+// Актуальные штрихи комментариев — родитель перечитывает их при открытии попапа,
+// чтобы попасть даже на комментарии, дорисованные после клика «Оценить работу».
+// Читаем напрямую у живых досок (не через computed): комментарии рисуются уже
+// после emit и в реактивную зависимость computed не попадают.
+function collectGraderComment(): GraderComment[] {
+  const testBlocks = sortedBlocks.value.filter(isTestBlock)
+  const result: GraderComment[] = []
+  testBlocks.forEach((block, i) => {
+    const order = Number(testForBlock(block, i)?.order ?? block.order)
+    if (!Number.isFinite(order)) return
+    const strokes = commentStrokesFor(i)
+    if (!strokes.length) return
+    result.push({ order, comment_strokes: strokes })
+  })
+  return result
+}
+
+defineExpose({
+  getGraderComment: (): GraderComment[] => collectGraderComment(),
+})
+
 // ==================== Печать ====================
 
 // Корень компонента — его содержимое уходит на печать (см. PrintDocument).
@@ -714,21 +1029,129 @@ const emit = defineEmits<{
    * (GradeProcessor.vue); сюда передаём блоки, текущее состояние оценки урока
    * и текст предупреждения (или null, если предупреждать не о чем).
    */
-  'grade-pressed': [payload: { blocks: RenderBlock[]; grade: number; warning: string | null }]
+  'grade-pressed': [payload: {
+    blocks: RenderBlock[]
+    /** Оценка в баллах 0.0…5.0 — только для отображения в попапе. */
+    grade: number
+    /** Нормализованная оценка 0..1 — реальное значение, его отправляем на сервер. */
+    grade_normalized: number
+    warning: string | null
+    /** Комментарии преподавателя на досках, по order блоков-заданий. */
+    grader_comment: GraderComment[]
+    /** Оценки преподавателя по каждому заданию (order + grade 0…1). */
+    grade_info: LearnGradeInfo[]
+  }]
+  /**
+   * Штрихи комментариев преподавателя на досках изменились. Приходит с дебонсом
+   * 0.2 сек — родитель может сохранять их по ходу редактирования.
+   */
+  'grader-comment-changed': [payload: { grader_comment: GraderComment[] }]
 }>()
+
+// Оценки преподавателя по каждому заданию: order блока → grade (0…1),
+// берём из gradeFor (правка преподавателя / pre_grade / сохранённое значение).
+function collectGradeInfo(): LearnGradeInfo[] {
+  const testBlocks = blocks.value.filter(b => b.isTest)
+  return testBlocks.map((block) => {
+    const order = Number(testForBlock(block, block.taskNumber! - 1)?.order ?? block.order)
+    return { order, grade: gradeFor(block) }
+  }).filter(info => Number.isFinite(info.order))
+}
 
 function onGradePressed() {
   emit('grade-pressed', {
     blocks: blocks.value,
     grade: lessonGradeValue.value,
+    grade_normalized: lessonGradeNormalized.value,
     warning: gradeWarning.value,
+    grader_comment: collectGraderComment(),
+    grade_info: collectGradeInfo(),
   })
 }
+
+// ==================== Подписка на изменение комментариев на досках ====================
+
+// Дебонс эмита изменений комментариев — 0.2 секунды.
+const GRADER_COMMENT_DEBOUNCE_MS = 200
+
+// Отписки от досок, к которым уже подписались (по объекту доски).
+const commentUnsubs = new Map<object, () => void>()
+let commentEmitTimer: ReturnType<typeof setTimeout> | null = null
+
+function emitGraderCommentChanged() {
+  // Эмитим изменения штрихов только в редактируемых статусах (in_progress/done).
+  if (!canSaveComments.value) return
+  emit('grader-comment-changed', { grader_comment: collectGraderComment() })
+}
+
+// Переподписываемся на доски-задания: доски регистрируются в реестре
+// асинхронно (после монтирования test.vue), поэтому список пересобираем.
+function syncCommentSubscriptions() {
+  // Не редактируемый статус — снимаем все подписки, штрихи не эмитим.
+  if (!isGradeMode.value || !canSaveComments.value) {
+    for (const unsub of commentUnsubs.values()) unsub()
+    commentUnsubs.clear()
+    return
+  }
+  const boards = whiteboards.getWhiteboards() as unknown as (object & {
+    onCommentatorChange?: (cb: () => void) => () => void
+  })[]
+
+  // Отписываемся от досок, которых больше нет.
+  for (const [wb, unsub] of commentUnsubs) {
+    if (!boards.includes(wb)) {
+      unsub()
+      commentUnsubs.delete(wb)
+    }
+  }
+  // Подписываемся на новые доски с методом отслеживания комментариев.
+  for (const wb of boards) {
+    if (commentUnsubs.has(wb) || typeof wb.onCommentatorChange !== 'function') continue
+    const unsub = wb.onCommentatorChange(() => {
+      if (commentEmitTimer) clearTimeout(commentEmitTimer)
+      commentEmitTimer = setTimeout(emitGraderCommentChanged, GRADER_COMMENT_DEBOUNCE_MS)
+    })
+    commentUnsubs.set(wb, unsub)
+  }
+}
+
+// Доски появляются после рендера блоков — перепроверяем на смену блоков,
+// при их завершении штрихов и сразу/после монтирования. Смена статуса
+// (например, done) тоже включает/выключает подписку.
+watch(blocks, () => nextTick(syncCommentSubscriptions), { immediate: true })
+watch(canSaveComments, () => nextTick(syncCommentSubscriptions))
+
+let offStrokeComplete: (() => void) | null = null
+onMounted(() => {
+  nextTick(syncCommentSubscriptions)
+  offStrokeComplete = whiteboards.onStrokeComplete(syncCommentSubscriptions)
+})
+
+onBeforeUnmount(() => {
+  if (commentEmitTimer) clearTimeout(commentEmitTimer)
+  offStrokeComplete?.()
+  for (const unsub of commentUnsubs.values()) unsub()
+  commentUnsubs.clear()
+})
 </script>
 
 <template>
   <!-- Содержимое для печати (ref → PrintDocument); попап оценки живёт в родителе. -->
   <div ref="contentRef" class="flex flex-col">
+  <!-- Варнинг статуса предварительной оценки (только для status done). -->
+  <p
+    v-if="preGradeWarning"
+    class="mb-2 flex items-start gap-2 rounded-lg px-3 py-2 text-sm leading-relaxed"
+    :class="preGradeWarning.tone === 'error'
+      ? 'bg-red-50 dark:bg-red-900/30 text-red-800 dark:text-red-200'
+      : 'bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-200'"
+  >
+    <UIcon
+      :name="preGradeWarning.tone === 'error' ? 'i-lucide-circle-alert' : 'i-lucide-triangle-alert'"
+      class="mt-0.5 h-4 w-4 shrink-0"
+    />
+    <span>{{ preGradeWarning.text }}</span>
+  </p>
   <header class="flex flex-col gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
     <!-- Тип · пользователь · сложность -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -833,6 +1256,21 @@ function onGradePressed() {
 
           <!-- Справа — оценка преподавателя (ползунок 0.0…1.0) -->
           <div class="ml-auto flex items-center gap-2">
+            <!-- Оценка преподавателя для задания не сохранилась (status graded, пустой grade_info). -->
+            <UPopover v-if="gradeMissing(block)" :ui="{ content: 'p-3' }">
+              <button
+                type="button"
+                class="inline-flex text-red-600 dark:text-red-400"
+                aria-label="Оценка преподавателя не сохранилась"
+              >
+                <UIcon name="i-lucide-circle-alert" class="h-4 w-4" />
+              </button>
+              <template #content>
+                <p class="max-w-56 text-xs leading-relaxed text-red-700 dark:text-red-300">
+                  Оценка преподавателя для этого задания не сохранилась.
+                </p>
+              </template>
+            </UPopover>
             <span class="text-slate-500 dark:text-slate-400">Оценка преподавателя:</span>
             <input
               type="range"
@@ -867,9 +1305,28 @@ function onGradePressed() {
           </div>
         </div>
 
+        <!-- Предварительная оценка задания не удалась: вместо комментария — предупреждение. -->
+        <template v-if="preGradeMissing(block)">
+          <p class="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/30 px-3 py-2 leading-relaxed text-amber-800 dark:text-amber-200">
+            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>Не удалось предварительно оценить задание.</span>
+          </p>
+          <!-- Ошибку предварительной оценки видит только администратор. -->
+          <p
+            v-if="isAdmin && preGradeError(block)"
+            class="flex items-start gap-2 rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 leading-relaxed text-slate-600 dark:text-slate-300"
+          >
+            <UIcon name="i-lucide-shield-alert" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              <span class="font-semibold">Вы видите этот warning как Администратор.</span>
+              {{ preGradeError(block) }}
+            </span>
+          </p>
+        </template>
+
         <!-- Комментарий предварительной оценки -->
         <p
-          v-if="preGradeComment(block)"
+          v-else-if="preGradeComment(block)"
           class="leading-relaxed text-slate-600 dark:text-slate-300"
         >
           {{ preGradeComment(block) }}
@@ -913,8 +1370,8 @@ function onGradePressed() {
               class="border-t border-slate-200 dark:border-slate-700"
             >
               <td class="py-1 pr-3 tabular-nums">№ {{ row.order }}</td>
-              <td class="py-1 pr-3 text-right tabular-nums">{{ row.complexity ?? '—' }}</td>
-              <td class="py-1 pr-3 text-right font-mono tabular-nums">{{ row.weight }}</td>
+              <td class="py-1 pr-3 text-right tabular-nums">{{ row.complexity != null ? row.complexity.toFixed(2) : '—' }}</td>
+              <td class="py-1 pr-3 text-right font-mono tabular-nums">{{ row.weight.toFixed(2) }}</td>
               <td class="py-1 pr-3 text-right font-mono tabular-nums">{{ (row.share * 100).toFixed(0) }}%</td>
               <td class="py-1 pr-3 text-right font-mono tabular-nums">{{ row.score.toFixed(2) }}</td>
               <td class="py-1 text-right font-mono tabular-nums">{{ row.contribution.toFixed(2) }}</td>
@@ -928,7 +1385,7 @@ function onGradePressed() {
           <tfoot class="border-t border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200">
             <tr>
               <td class="py-1 pr-3 font-medium" colspan="2">Итого</td>
-              <td class="py-1 pr-3 text-right font-mono font-semibold tabular-nums">{{ gradeBreakdown.totalWeight }}</td>
+              <td class="py-1 pr-3 text-right font-mono font-semibold tabular-nums">{{ gradeBreakdown.totalWeight.toFixed(2) }}</td>
               <td class="py-1 pr-3 text-right font-mono tabular-nums">100%</td>
               <td class="py-1 pr-3 text-right font-mono tabular-nums">{{ gradeBreakdown.weightedScore?.toFixed(2) ?? '—' }}</td>
               <td class="py-1 text-right font-mono font-semibold tabular-nums">{{ gradeBreakdown.weightedScore?.toFixed(2) ?? '—' }}</td>
@@ -945,18 +1402,81 @@ function onGradePressed() {
           ? `Средневзвешенная оценка 0–1: ${gradeBreakdown.weightedScore.toFixed(2)}, в баллах: ${lessonGradeDefault.toFixed(1)}.`
           : 'Заданий с оценкой нет.' }}
       </p>
-      <!-- Нельзя оценить — нейтральное сообщение вместо управления оценкой. -->
-      <p
-        v-if="isGradeMode && !isLessonDone"
-        class="rounded-lg bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs text-slate-500 dark:text-slate-400"
+      <!-- Документ оценён: предварительная и итоговая оценки — справа внизу
+           (как в списке LearnGradesSearch). -->
+      <div
+        v-if="isLessonGraded"
+        class="flex items-center justify-between gap-3"
       >
-        В текущем статусе документа оценка невозможна.
-      </p>
+        <!-- Слева — кем оценён документ (grade.grader_user). -->
+        <p class="text-xs text-slate-500 dark:text-slate-400">
+          <template v-if="graderUser">
+            Оценено преподавателем
+            <CabinetUserInfoLink text="$user" :user="graderUser" />
+          </template>
+          <template v-else>Оценено преподавателем</template>
+        </p>
+        <div class="flex flex-col items-end gap-1">
+        <div class="flex items-center gap-1">
+          <GradeLabel :value="preGradeValue" class="w-10" />
+          <span
+            v-if="preGradeConfidenceOverall"
+            class="rounded px-1 py-0.5 text-[10px] font-medium tabular-nums bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+            title="Уверенность предварительной оценки"
+          >
+            {{ preGradeConfidenceOverall }}
+          </span>
+          <span class="text-[10px] text-slate-400">/</span>
+          <span
+            class="inline-flex min-w-10 items-center justify-center rounded-md px-1.5 py-0.5 font-mono  font-semibold tabular-nums"
+            :class="finalGradeValue === null
+              ? 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400'
+              : 'text-white'"
+            :style="finalGradeValue === null ? undefined : { backgroundColor: gradeMarkColor(normalizeGradeToRuScale(finalGradeValue)) }"
+          >
+            {{ finalGradeValue === null ? '—' : normalizeGradeToRuScale(finalGradeValue).toFixed(1) }}
+          </span>
+        </div>
+        <span class="text-[10px] uppercase tracking-wide text-slate-400">
+          предв. / итог
+        </span>
+        </div>
+      </div>
+
+      <!-- Ученику/автору в статусе pre_graded: только предварительная оценка. -->
+      <template v-if="showPreGradeOnly">
+        <div class="flex items-center justify-end gap-3">
+          <span class="text-slate-500 dark:text-slate-400">Предварительная оценка:</span>
+          <GradeLabel :value="preGradeValue" class="w-10" />
+          <span
+            v-if="preGradeConfidenceOverall"
+            class="rounded px-1 py-0.5 text-[10px] font-medium tabular-nums bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+            title="Уверенность предварительной оценки"
+          >
+            {{ preGradeConfidenceOverall }}
+          </span>
+        </div>
+        <!-- Документ ждёт проверки: кто оценит (grade.grader_user). -->
+        <p class="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-200">
+          <UIcon name="i-lucide-clock" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            <template v-if="graderUser">
+              Документ ожидает оценки преподавателем
+              <CabinetUserInfoLink text="$user" :user="graderUser" />.
+            </template>
+            <template v-else>Документ ожидает оценки преподавателем.</template>
+          </span>
+        </p>
+      </template>
 
       <!-- Итоговая оценка преподавателя: только для статуса done. -->
-      <template v-if="isLessonDone">
+      <template v-else-if="isLessonDone">
       <h2 class="text-sm font-semibold text-slate-800 dark:text-slate-100">
         Итоговая оценка преподавателя
+        <span
+          v-if="isLessonGradeRecommended"
+          class="ml-1 text-xs font-normal text-slate-400"
+        >(рекомендованная)</span>
       </h2>
       <!-- Ползунок итоговой оценки: как у блоков, но крупнее (0.0…5.0) -->
       <div class="flex items-center gap-4">
@@ -989,7 +1509,19 @@ function onGradePressed() {
           :disabled="!isGradeMode"
           @input="setLessonGrade(Number(($event.target as HTMLInputElement).value))"
         >
-        <GradeLabel :value="lessonGradeValue / 5" size="md" class="w-14" />
+        <!-- Текущая предварительная оценка (маленькая) с уверенностью / оценка преподавателя. -->
+        <div class="flex shrink-0 items-center gap-1">
+          <GradeLabel :value="preGradeValue" class="w-10" />
+          <span
+            v-if="preGradeConfidenceOverall"
+            class="rounded px-1 py-0.5 text-[10px] font-medium tabular-nums bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+            title="Уверенность предварительной оценки"
+          >
+            {{ preGradeConfidenceOverall }}
+          </span>
+          <span class="text-sm text-slate-400">/</span>
+          <GradeLabel :value="lessonGradeValue / 5" size="md" class="w-14" />
+        </div>
       </div>
 
       <!-- Кнопка на всю ширину контейнера (только в режиме grade и статусе done) -->

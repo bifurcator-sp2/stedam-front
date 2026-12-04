@@ -1,16 +1,20 @@
 <!-- app/components/learn/LearnProcessor.vue -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { LessonModel, LessonBlockModel } from '~/types/lesson'
-import type { SettingNode } from '~/utils/constructors'
 import type {
-  LearnSnapshotBlock,
+  LearnBeginResponse,
+  LearnGraderComment,
+  LearnSaveResponse,
   LearnSnapshotData,
-  LearnSnapshotResponse
+  LearnSnapshotResponse,
+  LearnTestWithAnswer
 } from '~/composables/useLearnApi'
 import type { LearnRecord } from '~/composables/useLearnDBcache'
 import type { InkDocument } from '~/types/ink'
 import { loadingPhrases } from '~/utils/loadingPhrases'
+import LearnRender from '~/components/learn/LearnRender.vue'
+import { lessonTypePalette } from '~/utils/lessonType'
+import TaxonomyBreadcrumbs from '~/components/Education/TaxonomyBreadcrumbs.vue'
 
 // Папка learn/ может конфликтовать с приватной директорией Nuxt,
 // поэтому имя компонента задаём явно, чтобы не зависеть от авто-импорта.
@@ -22,10 +26,9 @@ const props = defineProps<{
 
 const router = useRouter()
 const learnApi = useLearnApi()
-const runtimeConfig = useRuntimeConfig()
 const toast = useToast()
 
-// Ref на ConstructorLesson: через него забираем штрихи всех белых досок урока.
+// Ref на LearnRender: через него забираем штрихи всех белых досок урока.
 const lessonRef = ref<{
   getWhiteboardStrokes?: () => InkDocument[]
   getWhiteboardHeights?: () => (number | null)[]
@@ -41,20 +44,10 @@ const lessonRef = ref<{
 } | null>(null)
 
 // Ответы прохождения (по документу штрихов на доску, в порядке блоков).
-// ConstructorLesson раздаёт их доскам через реестр lesson-whiteboards.
+// LearnRender раздаёт их доскам через реестр lesson-whiteboards.
 const answers = ref<InkDocument[]>([])
 // Высоты досок читаются у досок по событию ресайза (и перед сохранением) —
 // отдельный массив высот не храним и событиями не прокидываем.
-
-// Origin бэкенда: к нему приводим относительные '/storage/...' из снапшота.
-const storageOrigin = computed(() => {
-  const base = runtimeConfig.public.apiBase as string
-  const baseUrl = import.meta.client
-    ? new URL(base, window.location.href)
-    : new URL(base, 'http://localhost')
-
-  return baseUrl.origin
-})
 
 // ==================== Старт прохождения (POST /learn/begin) ====================
 
@@ -171,14 +164,58 @@ function startPhrases(isCurrent: () => boolean) {
   step()
 }
 
+// Тело ответа POST /learn/begin (LearnResource лежит и в корне, и в data).
+function beginBody(res: LearnBeginResponse | null): LearnBeginResponse | null {
+  return res?.data ?? res
+}
+
 // Достаёт id прохождения из ответа POST /learn/begin.
 // StartLearnAction возвращает LearnResource: { id, ... }
 function learnIdFrom(res: Awaited<ReturnType<typeof learnApi.begin>> | null): number | null {
-  const body = res?.data ?? res
+  const body = beginBody(res)
   const raw = body?.learn_id ?? body?.learn ?? body?.id ?? res?.id
   const n = Number(raw)
   return raw != null && Number.isFinite(n) ? n : null
 }
+
+// Штрихи-комментарии преподавателя по заданиям: один и тот же формат
+// { order, comment_strokes } приходит в ответах POST /learn/begin и /learn/save.
+// Могут прийти JSON-строкой — разбираем; всё, что не похоже на комментарий,
+// отбрасываем.
+function parseGraderComment(raw: unknown): LearnGraderComment[] {
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw) } catch { return [] }
+  }
+  if (!Array.isArray(raw)) return []
+
+  return raw.filter(
+    (item): item is LearnGraderComment =>
+      !!item && typeof item === 'object'
+      && Number.isFinite(Number((item as LearnGraderComment).order))
+      && Array.isArray((item as LearnGraderComment).comment_strokes),
+  )
+}
+
+// Комментарии из корня ответа POST /learn/begin (тот же формат, что в корне
+// GET /learns/{id}).
+function graderCommentFrom(res: Awaited<ReturnType<typeof learnApi.begin>> | null): LearnGraderComment[] {
+  return parseGraderComment(beginBody(res)?.grader_comment)
+}
+
+// Комментарии из ответа POST /learn/save (сохраняем и показываем сразу).
+function graderCommentFromSave(res: LearnSaveResponse | null): LearnGraderComment[] {
+  return parseGraderComment(res?.grader_comment)
+}
+
+// Комментарии преподавателя из begin до снапшота. Все белые доски получают
+// документ ответа answers[i] (порядок блоков), а order комментария — order блока,
+// поэтому кладём их слоем commentator_strokes по order блока. Документы уже с
+// пометками не перетираем.
+const pendingComments = ref<LearnGraderComment[]>([])
+
+// Ответы для досок — как есть. Комментарии учителя LearnRender раскладывает сам
+// строго по order блока (позиция блока в уроке), чтобы не путать их с индексом доски.
+const answersForBoards = computed<InkDocument[]>(() => answers.value)
 
 function currentUserId(): number | null {
   const { user } = useSanctumAuth<{ id: number }>()
@@ -246,7 +283,7 @@ function heightsFromRecord(record: LearnRecord | null): (number | null)[] {
   return docs.map((doc, i) => heightOf(doc) ?? lessonHeights.value[i] ?? null)
 }
 
-// Выставить высоты из сохранённого learn всем доскам ConstructorLesson.
+// Выставить высоты из сохранённого learn всем доскам LearnRender.
 // Каждая доска получает свою высоту напрямую (Whiteboard.setHeight) — без эмита
 // 'resize', поэтому это не считается жестом пользователя и не запускает
 // тихое сохранение. Порядок — как у урока: доски ConstructorLesson отдаёт
@@ -348,6 +385,7 @@ async function beginLesson() {
   learnRecord.value = null
   lessonHeights.value = []
   heightsApplied.value = false
+  pendingComments.value = []
   snapshot.value = null
   snapshotError.value = null
   beginError.value = null
@@ -362,8 +400,11 @@ async function beginLesson() {
   const startedAt = Date.now()
 
   try {
-    learnId = learnIdFrom(await learnApi.begin(props.lessonId))
+    const begun = await learnApi.begin(props.lessonId)
+    learnId = learnIdFrom(begun)
     currentLearnId.value = learnId
+    // Комментарии преподавателя приходят в корне ответа begin (раньше снапшота).
+    pendingComments.value = graderCommentFrom(begun)
     if (learnId == null) {
       failed = true
       if (isCurrent()) beginError.value = { message: 'Не удалось загрузить урок' }
@@ -399,6 +440,12 @@ async function beginLesson() {
     ? await loadLearnRecord(userId, props.lessonId)
     : null
   lessonHeights.value = heightsFromRecord(learnRecord.value)
+  // begin мог не принести комментариев, а сохранённые ранее (в ответе /learn/save)
+  // лежат в IndexedDB — берём их, чтобы пометки не пропали после перезагрузки.
+  if (!pendingComments.value.length) {
+    const cachedComments = parseGraderComment(learnRecord.value?.grader_comment)
+    if (cachedComments.length) pendingComments.value = cachedComments
+  }
   if (!isCurrent()) return
 
   // Прелоадер шага живёт реальное время ответа + секунду.
@@ -453,7 +500,7 @@ async function beginLesson() {
   await tick()
   if (!isCurrent()) return
 
-  // Строго перед снятием прелоадера: доски ConstructorLesson (и вложенные
+  // Строго перед снятием прелоадера: доски LearnRender (и вложенные
   // Whiteboard) получают высоты из сохранённого экземпляра learn.
   // Тик — доски уже отрисованы; во время задержки перед снятием оверлея
   // дорисовываем высоты ещё раз для досок, смонтированных позже.
@@ -468,12 +515,15 @@ async function beginLesson() {
   if (!isCurrent()) return
   applyLessonMargins()
 
+  // Комментарии учителя (pendingComments) LearnRender раскладывает по order
+  // блока самостоятельно — через проп grader-comments.
+
   loading.value = false
 }
 
 watch(() => props.lessonId, beginLesson, { immediate: true })
 
-// ==================== Модель для Lesson.vue ====================
+// ==================== Модель урока (порядок блоков для ответов) ====================
 
 // Снапшот приходит строкой, если json_decode на бэке не удался.
 function parseSnapshot(raw: unknown): LearnSnapshotData | null {
@@ -488,78 +538,43 @@ function parseSnapshot(raw: unknown): LearnSnapshotData | null {
   return raw as LearnSnapshotData
 }
 
-// Бэкенд хранит пути к файлам относительными ('/storage/...'), а раздаёт их сам,
-// поэтому в уроке (SPA живёт на другом хосте) такие пути переводим на его origin.
-function withStorageOrigin<T>(value: T, origin: string): T {
-  if (!origin) return value
+// Разобранный снапшот урока — источник блоков для LearnRender.
+const lessonData = computed<LearnSnapshotData | null>(() => parseSnapshot(snapshot.value?.snapshot_data))
 
-  if (typeof value === 'string') {
-    return (value.startsWith('/storage/') ? origin + value : value) as T
-  }
+// Справочник типов урока — плоский список (snapshot.lesson_types).
+const lessonTypes = computed(() => parseSnapshot(snapshot.value?.snapshot_data)?.lesson_types ?? [])
 
-  if (Array.isArray(value)) {
-    return value.map(item => withStorageOrigin(item, origin)) as T
-  }
+// Тип урока: lessonData.type — это code, ищем его в справочнике.
+const currentType = computed(() => {
+  const code = lessonData.value?.type
+  if (!code) return null
+  return lessonTypes.value.find(t => t.code === code) ?? null
+})
 
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .map(([k, v]) => [k, withStorageOrigin(v, origin)])
-    ) as T
-  }
-
-  return value
-}
-
-function toBlockModel(b: LearnSnapshotBlock, origin: string): LessonBlockModel {
-  const settings = withStorageOrigin(b.settings as SettingNode | null, origin)
-  const node = settings && !Array.isArray(settings) ? settings : null
-  const hasTestNode = node?.children?.some(
-    c => c.key === 'testLabel' || c.key === 'test'
-  ) ?? false
-
+// Цвета плашки типа — как у lessonTypePalette (цвет, рамка, фон).
+const currentTypeStyle = computed(() => {
+  const type = currentType.value
+  if (!type) return undefined
+  const palette = lessonTypePalette(type)
+  if (!palette) return undefined
   return {
-    localId: crypto.randomUUID(),
-    id: b.id,
-    blockId: null,
-    blockTypeCode: b.code ?? '',
-    settings,
-    images: [],
-    files: [],
-    // Флаг блока-задания берём у бэкенда (is_test в снапшоте) — он точный.
-    // hasTestNode — фолбэк для старых снапшотов без флага: наличие узла test.
-    isTest: b.is_test === true || b.is_proc || hasTestNode,
-    isProc: b.is_proc,
-    complexity: b.complexity ?? null
-  }
-}
-
-const lessonModel = computed<LessonModel | null>(() => {
-  const data = parseSnapshot(snapshot.value?.snapshot_data)
-  if (!data) return null
-
-  const origin = storageOrigin.value
-
-  return {
-    id: data.lesson_id ?? null,
-    title: data.title ?? '',
-    description: '',
-    locale: data.locale || 'ru',
-    type: data.type ?? null,
-    saved: false,
-    published: false,
-    taxonomy_ids: data.taxonomy_ids ?? null,
-    complexity: data.complexity ?? null,
-    blocks: (data.blocks ?? [])
-      .slice()
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-      .map(b => toBlockModel(b, origin))
+    color: palette.raw,
+    borderColor: palette.border,
+    backgroundColor: palette.background,
   }
 })
 
-// Справочник типов урока нужен ConstructorLesson, чтобы подписать type (код)
-// человекочитаемым названием и цветом (см. currentType в Constructor/Lesson.vue).
-const lessonTypes = computed(() => parseSnapshot(snapshot.value?.snapshot_data)?.lesson_types ?? [])
+// Задания с ответами из снапшота: оттуда LearnRender берёт условие (task) и
+// эталон (solution) для блоков-заданий. Ответы ученика применяют доски сами.
+const testsWithAnswers = computed<LearnTestWithAnswer[]>(() =>
+  (lessonData.value?.blocks ?? []).flatMap(b => b.testsWithAnswers ?? [])
+)
+
+// Описание урока: контроллер подмешивает его в снапшот (в типе его нет).
+const lessonDescription = computed<string | null>(() => {
+  const raw = lessonData.value as (LearnSnapshotData & { description?: string | null }) | null
+  return raw?.description ?? null
+})
 
 const loadError = computed(() => beginError.value || snapshotError.value)
 const canRetry = computed(() => {
@@ -623,7 +638,11 @@ async function save(silent = false) {
 
   try {
     if (learnId == null) throw new Error('Не удалось определить прохождение урока')
-    await learnApi.saveLearn(learnId, savedAnswers, silent, savedHeights, savedWidths)
+    const saved = await learnApi.saveLearn(learnId, savedAnswers, silent, savedHeights, savedWidths)
+    // Сервер вернул новые комментарии преподавателя (например, после проверки) —
+    // LearnRender кладёт их на доски по order блока.
+    const comments = graderCommentFromSave(saved)
+    if (comments.length) pendingComments.value = comments
   } catch (e) {
     toast.add({
       title: 'Не удалось сохранить урок',
@@ -749,22 +768,46 @@ function goBack() {
           </UButton>
         </div>
 
-        <!-- Урок -->
-        <ConstructorLesson
-          v-else-if="lessonModel"
-          ref="lessonRef"
-          :model-value="lessonModel"
-          :answers="answers"
-          :struct-items="[]"
-          :lesson-types="lessonTypes"
-          :is-read-only="false"
-          mode="learn"
-          @whiteboard-stroke-complete="save(true)"
-        />
+        <!-- Урок: поблочный рендер всех блоков (как GradeRender, но для прохождения) -->
+        <div v-else-if="lessonData">
+          <header class="flex flex-col gap-2 pb-4 mb-4 border-b border-[var(--ui-border,#e5e7eb)]">
+            <!-- Тип урока (цветная плашка) -->
+            <span
+              v-if="currentType"
+              class="inline-flex w-fit items-center rounded-full border px-2 py-0.5 text-[11px] font-medium"
+              :style="currentTypeStyle"
+              :title="currentType.description || undefined"
+            >
+              {{ currentType.title }}
+            </span>
+
+            <h1 class="text-lg font-semibold text-[var(--ui-text,#0f172a)]">
+              {{ lessonData.title || '—' }}
+            </h1>
+
+            <TaxonomyBreadcrumbs :tax-id="lessonData.taxonomy_ids?.[0] ?? null" />
+
+            <p
+              v-if="lessonDescription"
+              class="text-sm leading-relaxed text-[var(--ui-text-muted,#64748b)]"
+            >
+              {{ lessonDescription }}
+            </p>
+          </header>
+
+          <LearnRender
+            ref="lessonRef"
+            :snapshot="lessonData"
+            :answers="answersForBoards"
+            :tests-with-answers="testsWithAnswers"
+            :grader-comments="pendingComments"
+            @whiteboard-stroke-complete="save(true)"
+          />
+        </div>
 
         <!-- Действия с уроком -->
         <div
-          v-if="lessonModel"
+          v-if="lessonData"
           class="grid grid-cols-2 gap-3 mt-4"
         >
           <UButton

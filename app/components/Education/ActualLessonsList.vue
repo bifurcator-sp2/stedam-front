@@ -193,6 +193,19 @@ function lessonMarkStyle(l: LessonListItem): { backgroundColor: string } | undef
   const mark = lessonMark(l)
   return mark ? { backgroundColor: gradeMarkColor(mark) } : undefined
 }
+
+// Валидный learn_id из grade для перехода к просмотру оценки; null — переходить некуда.
+function gradeLearnId(l: LessonListItem): number | null {
+  const id = Number(l.grade?.learn_id)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+// Переход к работе (просмотр/проверка оценки) по grade.learn_id.
+function onGradeOpen(l: LessonListItem) {
+  const id = gradeLearnId(l)
+  if (id === null) return
+  router.push(`/grade/${id}`)
+}
 </script>
 
 <template>
@@ -277,7 +290,9 @@ function lessonMarkStyle(l: LessonListItem): { backgroundColor: string } | undef
                   variant="solid"
                   class="flex-col gap-1 px-3 py-2 text-white"
                   :style="lessonMarkStyle(l)"
-                  :aria-disabled="true"
+                  :aria-disabled="gradeLearnId(l) === null"
+                  :class="gradeLearnId(l) === null ? 'cursor-default' : 'cursor-pointer'"
+                  @click="onGradeOpen(l)"
                 >
                   <span class="text-[11px] leading-none font-medium">
                     {{ l.grade?.status ?? scopeMeta(l).label }}

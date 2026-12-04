@@ -548,7 +548,7 @@ function openLearn(learn: LearnResource) {
             </div>
 
             <!-- Индикатор перехода -->
-            <div class="flex shrink-0 items-center">
+            <div class="flex shrink-0 items-center rounded-lg bg-[var(--ui-bg,#ffffff)] px-1.5">
               <UIcon
                 name="i-lucide-chevron-right"
                 class="h-4 w-4 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-slate-500 dark:text-slate-600 dark:group-hover:text-slate-300"

@@ -35,6 +35,18 @@ const emit = defineEmits<{
 }>()
 
 const lessonMode = inject<Ref<'edit' | 'learn'>>('lesson-mode', ref('edit'))
+
+// Режим комментирования. Провайдится только проверяющим (GradeRender):
+// null — провайдера нет (студент проходит урок в LearnProcessor — доска владельца),
+// true — проверяющий в режиме оценки, false — проверяющий в просмотре (только чтение).
+const providedCommentatorMode = inject<Ref<boolean> | null>('commentator-mode', null)
+
+// Документ в режиме только чтения — это просмотр проверяющим (GradeRender отдаёт
+// lesson-mode='learn' вместе с commentator-mode). Обычное прохождение урока
+// (lesson-mode='learn' без commentator-mode) остаётся редактируемым для ученика.
+const isReadOnlyDocument = computed(() =>
+  lessonMode.value === 'learn' && providedCommentatorMode !== null,
+)
 const canEdit = computed(() => props.editable && lessonMode.value === 'edit')
 // Режим прохождения: доску ответа можно растянуть по высоте (ручка Whiteboard).
 const isLearner = computed(() => lessonMode.value === 'learn')
@@ -42,9 +54,10 @@ const isLearner = computed(() => lessonMode.value === 'learn')
 // Режим доски: владелец пишет ответ обычным образом, комментатор — только свои
 // штрихи поверх чужих (модель commentator_strokes). Режим задаёт проверяющий
 // (GradeRender) через provide('commentator-mode'); иначе доска — владельца.
-const commentatorMode = inject<Ref<boolean>>('commentator-mode', ref(false))
+// В read-only документе комментарии недоступны всегда.
+const commentatorMode = computed<boolean>(() => providedCommentatorMode?.value === true)
 const whiteboardMode = computed<'owner' | 'commentator'>(() =>
-  commentatorMode.value ? 'commentator' : 'owner',
+  commentatorMode.value && !isReadOnlyDocument.value ? 'commentator' : 'owner',
 )
 const isCommentator = computed(() => whiteboardMode.value === 'commentator')
 
@@ -567,7 +580,7 @@ function onUpdateChildNode(updatedNode: SettingNode) {
                 color="#000000"
                 :mode="whiteboardMode"
                 :commentator-color="inkColor"
-                :readonly="!canEdit && !isCommentator && !isLearner"
+                :readonly="isReadOnlyDocument || (!canEdit && !isCommentator && !isLearner)"
                 :resizable="isLearner || isCommentator"
                 :min-height="MIN_BOARD_HEIGHT"
                 answer-zone

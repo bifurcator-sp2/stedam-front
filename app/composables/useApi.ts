@@ -64,6 +64,62 @@ function getErrorMeta(status: number | undefined): ErrorMeta {
 }
 
 // ============================================================
+// 409 Conflict + X-Redirect-To: серверная команда навигации
+// ============================================================
+// Если сервер вернул 409 и заголовок X-Redirect-To — это не ошибка,
+// а указание увести пользователя на другой адрес.
+const REDIRECT_HEADER = 'x-redirect-to'
+
+function readResponseHeader(error: any, name: string): string | null {
+  const headers = error?.response?.headers
+  if (!headers) return null
+  // Headers (Web API), Map/Record или ofetch-объект
+  if (typeof headers.get === 'function') return headers.get(name)
+  return headers[name] ?? headers[name.toLowerCase()] ?? null
+}
+
+// Защита от циклического редиректа: page A грузит данные → 409 → page B,
+// page B грузит свои данные → 409 обратно на A и т.д.
+// 1) Если навигация на этот адрес уже идёт — повторно не пушим.
+const redirectsInFlight = new Set<string>()
+// 2) Кулдаун на цель: если недавно уже редиректили сюда — считаем циклом
+//    и показываем ошибку вместо навигации.
+const REDIRECT_COOLDOWN_MS = 3000
+const recentRedirects = new Map<string, number>()
+
+function isRedirectLoop(target: string): boolean {
+  const now = Date.now()
+  for (const [path, ts] of recentRedirects) {
+    if (now - ts > REDIRECT_COOLDOWN_MS) recentRedirects.delete(path)
+  }
+  return recentRedirects.has(target)
+}
+
+// X-Redirect-To — это путь страницы фронта БЕЗ baseURL (например /users/5),
+// а приложение живёт под /app/. Приводим к href с учётом baseURL роутера.
+function resolveRedirectHref(router: any, target: string): string {
+  if (/^[a-z][a-z\d+\-.]*:\/\//i.test(target)) return target // абсолютный URL
+  const baseURL: string = router?.options?.history?.base || '/'
+  const normalizedBase = baseURL.replace(/\/+$/, '') // '/app/' → '/app'
+  if (normalizedBase && (target === normalizedBase || target.startsWith(`${normalizedBase}/`))) {
+    return target // уже с baseURL
+  }
+  const path = target.startsWith('/') ? target : `/${target}`
+  return `${normalizedBase}${path}`
+}
+
+function performRedirect(router: any, target: string): boolean {
+  const href = resolveRedirectHref(router, target)
+  if (redirectsInFlight.has(href) || isRedirectLoop(href)) return false
+  if (router?.currentRoute?.value?.fullPath === href) return false
+  redirectsInFlight.add(href)
+  recentRedirects.set(href, Date.now())
+  // Жёсткая перезагрузка: уходим на адрес с сервера, сбрасывая всё состояние SPA.
+  window.location.assign(href)
+  return true
+}
+
+// ============================================================
 // Глобальный кэш запросов (вынесен за пределы функции)
 // ============================================================
 // Хранит выполняющиеся прямо сейчас запросы, чтобы не дублировать их
@@ -120,6 +176,16 @@ export const useApi = () => {
         headers: finalHeaders,
       })
     } catch (error: any) {
+      // 409 + X-Redirect-To: уводим роутер на адрес из заголовка (без toast).
+      // Если это похоже на цикл — не редиректим, падаем в обычную обработку ошибки.
+      const status: number | undefined = error?.status ?? error?.response?.status
+      if (status === 409) {
+        const redirectTo = readResponseHeader(error, REDIRECT_HEADER)
+        if (redirectTo && performRedirect(nuxtApp.$router, redirectTo)) {
+          // Перезагрузка уже запущена — дальше код не выполнится.
+          return new Promise<T>(() => {})
+        }
+      }
       if (!silent) showErrorToast(error)
       throw error
     }

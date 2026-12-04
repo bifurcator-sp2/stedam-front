@@ -9,6 +9,15 @@
 import { inject, onBeforeUnmount, provide, type InjectionKey } from 'vue'
 import type { InkDocument, InkStroke } from '~/types/ink'
 
+/**
+ * Штрихи-комментарии преподавателя по заданиям в формате бэкенда:
+ * { order, comment_strokes }, где order — порядковое положение блока-задания.
+ */
+export interface LessonGraderComment {
+  order: number
+  comment_strokes: InkStroke[]
+}
+
 export interface WhiteboardHandle {
   /** Штрихи доски: getStrokes() — документ, getStrokes(true) — массив штрихов. */
   getStrokes: (asArray?: boolean) => InkDocument | InkStroke[]
@@ -17,6 +26,12 @@ export interface WhiteboardHandle {
    * Есть только у доски в режиме 'commentator'.
    */
   getCommentatorStrokes?: (asArray?: boolean) => InkDocument | InkStroke[]
+  /**
+   * Подписка на изменение слоя комментатора этой доски: колбэк вызывается при
+   * каждом изменении штрихов комментатора (рисование, undo/redo). Возвращает
+   * функцию отписки.
+   */
+  onCommentatorChange?: (cb: () => void) => () => void
   /**
    * Заменить содержимое доски штрихами (необязательно).
    * Если доска автономна (используется вне урока) — реестра нет,
@@ -119,24 +134,44 @@ export function createLessonWhiteboardsRegistry(): LessonWhiteboardsRegistry {
   // перезаписывать доску повторно (пользователь мог уже дорисовать).
   let answers: InkDocument[] = []
   const applied = new WeakSet<WhiteboardHandle>()
+  // Слой комментатора, уже выложенный на каждую доску: позже пришедшие
+  // комментарии (например, из ответа /learn/save) дорисовываем поверх,
+  // не трогая штрихи ученика.
+  const appliedComments = new WeakMap<WhiteboardHandle, readonly InkStroke[]>()
   let seq = 0
 
+  // Кладёт слой комментатора на доску, если он изменился с прошлого раза.
+  function applyCommentator(wb: WhiteboardHandle, strokes: readonly InkStroke[]) {
+    if (wb.getCommentatorStrokes == null) return
+    if (appliedComments.get(wb) === strokes) return
+    appliedComments.set(wb, strokes)
+    wb.loadCommentatorStrokes?.(strokes as InkStroke[])
+  }
+
   function applyAnswer(wb: WhiteboardHandle) {
-    if (applied.has(wb)) return
+    if (applied.has(wb)) {
+      // Ответ уже применён — штрихи ученика не трогаем, но новые комментарии
+      // преподавателя (из /learn/save) дорисовываем поверх.
+      const idx = getWhiteboards().indexOf(wb)
+      const late = idx !== -1 ? answers[idx] : undefined
+      if (late && Array.isArray(late.commentator_strokes)) {
+        applyCommentator(wb, late.commentator_strokes)
+      }
+      return
+    }
     if (typeof wb.loadStrokes !== 'function') return
     const index = getWhiteboards().indexOf(wb)
     const doc = index !== -1 ? answers[index] : undefined
     if (!doc) return
     applied.add(wb)
+    // Слой комментатора снимаем до загрузки штрихов: loadStrokes тоже кладёт
+    // commentator_strokes документа, а пометка appliedComments должна совпасть.
+    if (Array.isArray(doc.commentator_strokes)) appliedComments.set(wb, doc.commentator_strokes)
     wb.loadStrokes(doc)
     // Позиция линии «Зона ответа» лежит в том же документе ответа.
     if (doc.answer_size != null) wb.setAnswerSize?.(doc.answer_size)
     // Там же отступ «полей тетради».
     if (doc.margin_size != null) wb.setMarginSize?.(doc.margin_size)
-    // Слой штрихов комментатора (commentator_strokes) — в режиме 'commentator'.
-    if (wb.getCommentatorStrokes && Array.isArray(doc.commentator_strokes)) {
-      wb.loadCommentatorStrokes?.(doc.commentator_strokes)
-    }
     // Высота доски, которую оставил владелец: доска открывается ровно ею
     // (в том числе у комментатора), а не из настройки блока.
     const docHeight = Number(doc.whiteboard_height)
