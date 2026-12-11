@@ -32,7 +32,7 @@ interface NotificationsResponse {
 
 const api = useApi()
 // Счётчик непрочитанных для индикатора у аватара (UserAvatarMenu.vue).
-const { refreshUnreadCount } = useNotifications()
+const { refreshUnreadCount, unreadGrowthAt } = useNotifications()
 
 const searchInput = ref('')
 const items = ref<NotificationItem[]>([])
@@ -86,6 +86,30 @@ function loadMore() {
   page.value += 1
   loadNotifications(false)
 }
+
+// ==================== Тихий рефреш по push ====================
+// Счётчик непрочитанных вырос (см. useNotifications.refreshAfterPush) — значит
+// пришло новое уведомление. Если пользователь на первой странице, тихо
+// перечитываем её; если уже листал дальше — не трогаем, иначе список
+// «прыгнет» под ним. Цикла нет: перезагрузка списка счётчик не двигает,
+// рост фиксируется только в refreshAfterPush (то есть только по push).
+const GROWTH_REFRESH_DEBOUNCE_MS = 400
+let growthRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+watch(unreadGrowthAt, (at) => {
+  if (!at) return
+  if (page.value !== 1) return
+
+  // Пачка push подряд — один запрос.
+  if (growthRefreshTimer) clearTimeout(growthRefreshTimer)
+  growthRefreshTimer = setTimeout(() => {
+    growthRefreshTimer = null
+    // Пока ждали, пользователь мог уйти на другую страницу списка или
+    // обновление уже идёт — пропускаем, следующий push вызовет новый рефреш.
+    if (page.value !== 1 || loading.value) return
+    void loadNotifications(true)
+  }, GROWTH_REFRESH_DEBOUNCE_MS)
+})
 
 // Дебаунс ввода: ищем от 3 символов, иначе показываем всё (сброс)
 watch(searchInput, (val) => {
@@ -145,6 +169,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
+  if (growthRefreshTimer) {
+    clearTimeout(growthRefreshTimer)
+    growthRefreshTimer = null
+  }
   if (readSyncTimer) {
     clearInterval(readSyncTimer)
     readSyncTimer = null
@@ -226,6 +254,13 @@ onBeforeUnmount(() => {
               <!-- Запись на курс (CourseAssignment) — отдельный шаблон -->
               <CabinetNotificationTypesCourseAssignment
                 v-else-if="item.type === 'CourseAssignment'"
+                :item="item"
+                @read="onRead"
+              />
+
+              <!-- Ученик завершил урок (studentDoneLearn) — отдельный шаблон -->
+              <CabinetNotificationTypesStudentDoneLearn
+                v-else-if="item.type === 'studentDoneLearn'"
                 :item="item"
                 @read="onRead"
               />

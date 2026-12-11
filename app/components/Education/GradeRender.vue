@@ -597,6 +597,55 @@ watch(answers, (list) => {
   whiteboards.setAnswers(list ?? [])
 }, { immediate: true })
 
+/**
+ * Тихий рефреш слоя комментариев преподавателя (push LessonCommentsChanged,
+ * вызывает GradeProcessor на странице просмотра). Штрихи ученика (owner-слой)
+ * не трогаем: меняется только commentator_strokes — он и так рисуется поверх.
+ *
+ * В режиме 'grade' слой принадлежит преподавателю и может содержать ещё не
+ * сохранённые штрихи — там метод ничего не делает.
+ */
+function refreshGraderComments(): void {
+  if (isGradeMode.value) return
+
+  const docs = answers.value
+  const boards = whiteboards.getWhiteboards()
+
+  boards.forEach((wb, i) => {
+    const doc = docs[i]
+    if (!doc || typeof wb.loadCommentatorStrokes !== 'function') return
+    // Нет комментариев у задания — явный пустой слой, чтобы старые не висели.
+    const strokes = Array.isArray(doc.commentator_strokes) ? doc.commentator_strokes : []
+    wb.loadCommentatorStrokes(strokes)
+  })
+}
+
+/**
+ * Тихий рефреш штрихов ученика (push learnSaved, вызывает GradeProcessor).
+ * Перерисовываем ТОЛЬКО owner-слой: слой комментариев преподавателя не трогаем,
+ * в нём могут быть ещё не сохранённые штрихи (автосохранение save-comments).
+ */
+function refreshStudentStrokes(): void {
+  const docs = answers.value
+  const boards = whiteboards.getWhiteboards()
+
+  boards.forEach((wb, i) => {
+    const doc = docs[i]
+    if (!doc || typeof wb.loadStrokes !== 'function') return
+    // Преподаватель рисует прямо сейчас — незавершённый штрих не сбрасываем,
+    // обновление доедет следующим сигналом.
+    if (wb.isDrawing?.()) return
+
+    const ownerDoc: InkDocument = { ...doc }
+    delete ownerDoc.commentator_strokes
+    wb.loadStrokes(ownerDoc)
+
+    // «Зона ответа» и «поля тетради» тоже могли измениться у ученика.
+    if (ownerDoc.answer_size != null) wb.setAnswerSize?.(ownerDoc.answer_size)
+    if (ownerDoc.margin_size != null) wb.setMarginSize?.(ownerDoc.margin_size)
+  })
+}
+
 // ==================== Оценки по заданиям ====================
 
 // Оценка преподавателя по каждому блоку-заданию (ключ — localId блока), 0.0…1.0.
@@ -1014,6 +1063,10 @@ function collectGraderComment(): GraderComment[] {
 
 defineExpose({
   getGraderComment: (): GraderComment[] => collectGraderComment(),
+  /** Тихо перерисовать штрихи ученика, не трогая слой комментариев. */
+  refreshStudentStrokes,
+  /** Тихо перерисовать слой комментариев преподавателя (режим просмотра). */
+  refreshGraderComments
 })
 
 // ==================== Печать ====================

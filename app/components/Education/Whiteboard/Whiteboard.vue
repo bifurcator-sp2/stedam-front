@@ -691,6 +691,55 @@ function growHeightIfNeeded() {
   emit('resize', next)
 }
 
+// ==================== Подгонка высоты под пришедшие штрихи ====================
+// Штрихи приходят готовыми: документ ответа из реестра, слой комментариев
+// преподавателя, тихое обновление по push. Если они не вмещаются в текущую
+// высоту — доска разово подрастает.
+// Это не жест пользователя, поэтому 'resize' не эмитим (настройка высоты не
+// перезаписывается) — только 'resizeMove', чтобы контейнер с фиксированной
+// высотой вырос вместе с доской. Работает и в режиме просмотра (read-only):
+// там доску руками не растянуть.
+const FIT_BOTTOM_GAP = 8
+
+// Низ штрихов слоя с учётом толщины пера (px в координатах доски).
+function layerBottomWithStroke(list: Stroke[]): number {
+  let bottom = 0
+  for (const s of list) {
+    const half = (s.size > 0 ? s.size : 3) / 2
+    for (const p of s.points) {
+      const y = p.y + half
+      if (y > bottom) bottom = y
+    }
+  }
+  return bottom
+}
+
+/**
+ * Высота, ниже которой доска не опускается: самый низкий штрих любого слоя.
+ * Оба слоя (ученик и комментарии преподавателя) рисуются одновременно.
+ */
+function contentFloor(): number {
+  const bottom = Math.max(
+    layerBottomWithStroke(strokes),
+    layerBottomWithStroke(commentatorLayer)
+  )
+  return bottom > 0 ? Math.ceil(bottom + FIT_BOTTOM_GAP) : 0
+}
+
+/** Дорастить доску, если пришедшие штрихи ниже её текущей высоты. */
+function ensureStrokesFit(): void {
+  const el = containerRef.value
+  if (!el) return
+  const height = currentHeight()
+  if (height <= 0) return
+
+  const needed = contentFloor()
+  if (needed <= height) return
+
+  el.style.height = `${needed}px`
+  progressHeight(needed)
+}
+
 // ==================== Инкрементальное рисование (пятна) ====================
 // Последний нарисованный штамп текущего штриха и индекс опорной точки, до
 // которого он дорисован: на каждом pointermove дорисовываем только новые пятна.
@@ -1312,7 +1361,7 @@ function setHeight(height: number | null | undefined): boolean {
   const h = Number(height)
   if (!el || !Number.isFinite(h) || h <= 0) return false
   // Применённая высота тоже не опускается ниже пола комментатора.
-  el.style.height = `${Math.max(MIN_HEIGHT.value, Math.round(h), commentatorFloor())}px`
+  el.style.height = `${Math.max(MIN_HEIGHT.value, Math.round(h), commentatorFloor(), contentFloor())}px`
   progressHeight(Math.round(el.getBoundingClientRect().height) || Math.round(Math.max(MIN_HEIGHT.value, h)))
   return true
 }
@@ -1336,8 +1385,8 @@ function applyDocumentHeight(): void {
   const height = sourceDocumentHeight()
   if (height <= 0) return
   const next = isCommentator.value
-    ? Math.max(height, Math.max(MIN_HEIGHT.value, appliedHeight() || currentHeight()))
-    : Math.max(MIN_HEIGHT.value, height)
+    ? Math.max(height, Math.max(MIN_HEIGHT.value, appliedHeight() || currentHeight()), contentFloor())
+    : Math.max(MIN_HEIGHT.value, height, contentFloor())
   if (appliedHeight() === next) return
   el.style.height = `${next}px`
   // Контейнер с фиксированной высотой узнаёт о новой высоте только отсюда.
@@ -1514,6 +1563,7 @@ function syncExternalStrokes() {
   redrawAll()
   syncCounters()
   emit('stroke-end', [...strokes])
+  ensureStrokesFit()
 }
 
 watch(() => props.strokes, syncExternalStrokes, { deep: true })
@@ -1534,6 +1584,8 @@ function replaceCommentatorLayer(input: InkDocument | InkStroke[]) {
   // Слой перезаписан программно (загрузка из реестра) — подписчикам изменений
   // комментария важно узнать об этом, чтобы перечитать штрихи.
   notifyCommentatorChange()
+  // Комментарии могли уйти ниже доски — растим её (в т.ч. в режиме просмотра).
+  ensureStrokesFit()
 }
 
 function syncExternalCommentator() {
@@ -1994,7 +2046,11 @@ defineExpose({
     // документа (loadedOwnerHeight) применяется сразу и ещё раз на nextTick —
     // к этому моменту контейнер уже отрисован.
     applyDocumentHeight()
-    nextTick(applyDocumentHeight)
+    ensureStrokesFit()
+    nextTick(() => {
+      applyDocumentHeight()
+      ensureStrokesFit()
+    })
   },
   /** Штрихи комментатора (commentator_strokes) в JSON-документе. */
   getCommentatorStrokes: (asArray = false): InkDocument | InkStroke[] => {
@@ -2003,6 +2059,8 @@ defineExpose({
   },
   /** Загрузить слой штрихов комментатора — не трогает owner-слой (strokes). */
   loadCommentatorStrokes: (input: InkDocument | InkStroke[]) => replaceCommentatorLayer(input),
+  /** Идёт рисование (есть незавершённый штрих) — тихие обновления его не сбрасывают. */
+  isDrawing: () => drawing || currentStroke !== null,
   clearCommentator: () => replaceCommentatorLayer([]),
   /** Подписка на изменение слоя комментатора (рисование, undo/redo). Возвращает отписку. */
   onCommentatorChange: (cb: () => void): (() => void) => {

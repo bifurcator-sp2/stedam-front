@@ -216,13 +216,18 @@ const blocks = computed<RenderBlock[]>(() => {
 // их к доске при регистрации (и к уже отрисованным при изменении) — со штрихами
 // ученика, «Зоной ответа», полями тетради и слоем commentator_strokes.
 //
+// order'ы, на которые слой комментариев уже выкладывался. Нужно, чтобы снятие
+// комментария (учитель стёр все штрихи задания, push LessonCommentsChanged)
+// тоже доехало до доски — иначе старый слой остался бы висеть.
+const ordersWithComments = new Set<number>()
+
 // Комментарии учителя кладём строго по order блока: i-я доска (i-й блок-задание
 // в порядке уроке) получает комментарий с order, равным order этого блока.
 // order — позиция блока в уроке, а не порядковый номер задания.
 const answers = computed<InkDocument[]>(() => {
   const docs = props.answers ?? []
   const comments = commentsByOrder.value
-  if (!comments.size) return docs
+  if (!comments.size && !ordersWithComments.size) return docs
 
   // Блоки-задания по порядку — им соответствуют доски (answers[i]).
   const testBlocks = (props.snapshot?.blocks ?? [])
@@ -233,8 +238,18 @@ const answers = computed<InkDocument[]>(() => {
   return docs.map((doc, i) => {
     const order = Number(testBlocks[i]?.order)
     const strokes = Number.isFinite(order) ? comments.get(order) : undefined
-    // Уже выставленный слой не перетираем.
-    if (!strokes?.length || doc.commentator_strokes?.length) return doc
+
+    // Комментариев у задания нет: если раньше были — явно чистим слой.
+    // Штрихи ученика при этом не трогаем: меняется только commentator_strokes.
+    if (!strokes?.length) {
+      return Number.isFinite(order) && ordersWithComments.has(order)
+        ? { ...doc, commentator_strokes: [] }
+        : doc
+    }
+
+    ordersWithComments.add(order)
+    // Уже выставленный в документе слой не перетираем.
+    if (doc.commentator_strokes?.length) return doc
     return { ...doc, commentator_strokes: strokes }
   })
 })

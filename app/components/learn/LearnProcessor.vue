@@ -213,6 +213,25 @@ function graderCommentFromSave(res: LearnSaveResponse | null): LearnGraderCommen
 // пометками не перетираем.
 const pendingComments = ref<LearnGraderComment[]>([])
 
+// Push `LessonCommentsChanged:<lesson_id>`: преподаватель изменил штрихи-
+// комментарии к доскам. Свежие комментарии с сервера публикует плагин
+// (learnApi.syncLessonComments → commentsSignal), здесь только применяем их,
+// не перезагружая прохождение: ответы ученика, включая только что нарисованные,
+// остаются на досках — меняется лишь слой комментариев.
+watch(learnApi.commentsSignal, (signal) => {
+  if (!signal) return
+
+  // Сигнал про другой урок — не наш.
+  if (Number(signal.lessonId) !== Number(props.lessonId)) return
+
+  // Урок тот же, но прохождение другое (у ученика их может быть несколько).
+  if (currentLearnId.value != null
+    && signal.learnId != null
+    && Number(signal.learnId) !== Number(currentLearnId.value)) return
+
+  pendingComments.value = signal.comments
+})
+
 // Ответы для досок — как есть. Комментарии учителя LearnRender раскладывает сам
 // строго по order блока (позиция блока в уроке), чтобы не путать их с индексом доски.
 const answersForBoards = computed<InkDocument[]>(() => answers.value)

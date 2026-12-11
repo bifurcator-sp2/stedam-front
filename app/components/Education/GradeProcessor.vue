@@ -1,7 +1,7 @@
 <!-- app/components/Education/GradeProcessor.vue -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { LearnSnapshotBlock, LearnGradeInfo } from '~/composables/useLearnApi'
+import type { LearnResource, LearnSnapshotBlock, LearnGradeInfo } from '~/composables/useLearnApi'
 import { gradeMarkColor } from '~/types/lesson'
 import GradeRender from '~/components/Education/GradeRender.vue'
 import type { InkStroke } from '~/types/ink'
@@ -31,6 +31,100 @@ async function load(id: number | string) {
 }
 
 watch(() => props.id, (id) => load(id), { immediate: true })
+
+const learnApi = useLearnApi()
+
+// ==================== Тихий рефреш по push учителю ====================
+// learnSaved:<learn_id> — ученик сохранил ответы (push на каждое автосохранение),
+// learnDone:<learn_id> — отправил работу на проверку. Перечитываем прохождение,
+// только если открыта его страница проверки; все остальные вкладки игнорируют.
+
+// Серия learnSaved склеивается в один запрос: автосохранение ученика сыпет их часто.
+const QUIET_REFRESH_DEBOUNCE_MS = 700
+let quietRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let quietRefreshInFlight = false
+// Сигнал пришёл, пока запрос уже шёл: перечитаем ещё раз после него.
+let quietRefreshQueued = false
+
+/**
+ * Обновляет data свежими данными, не подменяя объект (GradeRender завязан на
+ * него вычислениями). `grader_comment` не перезаписываем: слой комментариев на
+ * досках живёт отдельно и может содержать ещё не сохранённые штрихи.
+ */
+function mergeFreshLearn(fresh: LearnResource) {
+  const current = data.value
+  if (!current || typeof current !== 'object') {
+    data.value = fresh
+    return
+  }
+  for (const [key, value] of Object.entries(fresh)) {
+    if (key === 'grader_comment') continue
+    ;(current as Record<string, unknown>)[key] = value
+  }
+}
+
+async function refreshQuietly() {
+  if (quietRefreshInFlight) {
+    quietRefreshQueued = true
+    return
+  }
+  quietRefreshInFlight = true
+
+  try {
+    const fresh = await api.request<LearnResource>('GET', `/learns/${props.id}`, { silent: true })
+    mergeFreshLearn(fresh)
+    // Доски обновляем после того, как GradeRender пересчитал ответы.
+    await nextTick()
+    gradeRenderRef.value?.refreshStudentStrokes?.()
+  } catch {
+    // Сигнал лишь «перезапроси»: ошибку не показываем — следующий push или
+    // обычная загрузка страницы принесут актуальные данные.
+  } finally {
+    quietRefreshInFlight = false
+    if (quietRefreshQueued) {
+      quietRefreshQueued = false
+      void refreshQuietly()
+    }
+  }
+}
+
+function scheduleQuietRefresh() {
+  if (quietRefreshTimer) clearTimeout(quietRefreshTimer)
+  quietRefreshTimer = setTimeout(() => {
+    quietRefreshTimer = null
+    void refreshQuietly()
+  }, QUIET_REFRESH_DEBOUNCE_MS)
+}
+
+watch(learnApi.activitySignal, (signal) => {
+  if (!signal) return
+  if (Number(signal.learnId) !== Number(props.id)) return
+  scheduleQuietRefresh()
+})
+
+// Push LessonCommentsChanged:<learn_id> — преподаватель изменил штрихи-
+// комментарии к доскам. На странице просмотра (ученик смотрит свою работу)
+// тихо обновляем слой комментариев; в режиме оценивания это делает сам
+// преподаватель, и GradeRender.refreshGraderComments там ничего не меняет.
+// Штрихи ученика не трогаем: обновляются только комментарии.
+watch(learnApi.commentsSignal, (signal) => {
+  if (!signal) return
+  if (Number(signal.learnId) !== Number(props.id)) return
+
+  const current = data.value
+  if (!current || typeof current !== 'object') return
+
+  // Свежие комментарии — в данные: из них GradeRender раскладывает слой по доскам.
+  ;(current as Record<string, unknown>).grader_comment = signal.comments
+  void nextTick(() => gradeRenderRef.value?.refreshGraderComments?.())
+})
+
+onBeforeUnmount(() => {
+  if (quietRefreshTimer) {
+    clearTimeout(quietRefreshTimer)
+    quietRefreshTimer = null
+  }
+})
 
 // ==================== Попап подтверждения оценки ====================
 

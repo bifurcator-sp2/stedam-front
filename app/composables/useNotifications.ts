@@ -46,6 +46,18 @@ export interface UseNotifications {
   unreadOverflow: Ref<boolean>
   /** Тихо перезапрашивает счётчик; параллельные вызовы не дублируют запрос. */
   refreshUnreadCount: () => Promise<number>
+  /**
+   * Обновление счётчика после push. Если непрочитанных стало больше,
+   * выставляет `unreadGrowthAt` — сигнал открытому списку уведомлений
+   * перечитать первую страницу (см. MyNotifications).
+   */
+  refreshAfterPush: () => Promise<number>
+  /**
+   * Момент последнего роста счётчика после push (0 — роста ещё не было).
+   * Растёт только здесь: ни перезагрузка списка, ни отметки о прочтении
+   * его не двигают, поэтому цикл «список ↔ счётчик» невозможен.
+   */
+  unreadGrowthAt: Ref<number>
   /** Обнуляет счётчик без запроса (выход из системы/гость). */
   resetUnreadCount: () => void
 }
@@ -53,6 +65,9 @@ export interface UseNotifications {
 export const useNotifications = (): UseNotifications => {
   const unreadCount = useState<number>('notifications.unreadCount', () => 0)
   const unreadOverflow = useState<boolean>('notifications.unreadOverflow', () => false)
+  // Момент последнего роста счётчика после push — на него подписан список
+  // уведомлений (MyNotifications.vue), чтобы тихо перечитать первую страницу.
+  const unreadGrowthAt = useState<number>('notifications.unreadGrowthAt', () => 0)
 
   const { user } = useSanctumAuth()
 
@@ -99,5 +114,24 @@ export const useNotifications = (): UseNotifications => {
     return inflight
   }
 
-  return { unreadCount, unreadOverflow, refreshUnreadCount, resetUnreadCount }
+  /**
+   * Обновление счётчика после push. Рост фиксируется ТОЛЬКО здесь: отметки о
+   * прочтении и перезагрузка списка ходят через refreshUnreadCount() и сигнал
+   * не двигают — поэтому реакция списка на рост не зацикливается.
+   */
+  async function refreshAfterPush(): Promise<number> {
+    const before = unreadCount.value
+    const after = await refreshUnreadCount()
+    if (after > before) unreadGrowthAt.value = Date.now()
+    return after
+  }
+
+  return {
+    unreadCount,
+    unreadOverflow,
+    refreshUnreadCount,
+    refreshAfterPush,
+    unreadGrowthAt,
+    resetUnreadCount
+  }
 }

@@ -155,6 +155,41 @@ export interface LearnGraderComment {
   comment_strokes: InkStroke[]
 }
 
+/**
+ * Сигнал Service Worker «преподаватель изменил штрихи-комментарии»
+ * (push `LessonCommentsChanged:<lesson_id>`).
+ *
+ * Свежие комментарии кладёт сюда `syncLessonComments()` — плагин
+ * browser-push.client.ts. Открытая страница прохождения (`LearnProcessor`)
+ * подписана на сигнал и применяет слой комментариев к доскам, не перезагружая
+ * прохождение (штрихи ученика при этом не теряются).
+ */
+export interface LearnCommentsSignal {
+  /** id урока — он же в URL страницы /app/learn/<lesson_id>. */
+  lessonId: number
+  /** id прохождения из payload (`data.learn_id`). */
+  learnId: number | null
+  /** Актуальные штрихи-комментарии из GET /learns/{learn}. */
+  comments: LearnGraderComment[]
+  /** Время получения сигнала (мс) — чтобы одинаковые сигналы различались. */
+  at: number
+}
+
+/**
+ * Сигнал Service Worker «учителю о действии ученика» — push `learnSaved:<learn_id>`
+ * и `learnDone:<learn_id>` (spec §2.8). Адресован учителю, поэтому данные не
+ * кэшируются: открытая страница проверки /app/grade/<learn_id> сама тихо
+ * перезапрашивает GET /learns/{learn}.
+ */
+export interface LearnActivitySignal {
+  /** id прохождения — он же в URL страницы /app/grade/<learn_id>. */
+  learnId: number
+  /** true — ученик отправил работу на проверку (learnDone), false — сохранил (learnSaved). */
+  isDone: boolean
+  /** Время получения сигнала (мс). */
+  at: number
+}
+
 /** Оценка прохождения (learn.grade). */
 export interface LearnGrade {
   id?: number
@@ -261,10 +296,22 @@ function graderCommentOf(raw: unknown): LearnGraderComment[] {
 }
 
 export const useLearnApi = () => {
-  // api понадобится снова, когда включим запрос /learn/save.
-  // eslint-disable-next-line unused-imports/no-unused-vars
   const api = useApi()
   const dbCache = useLearnDBcache()
+
+  // Общий на SPA сигнал «комментарии преподавателя изменились»: публикует
+  // плагин (browser-push.client.ts), читает открытая страница прохождения.
+  const commentsSignal = useState<LearnCommentsSignal | null>(
+    'learn.commentsSignal',
+    () => null
+  )
+
+  // Общий на SPA сигнал «ученик сохранил/отправил прохождение» (push учителю):
+  // публикует плагин, читает открытая страница проверки.
+  const activitySignal = useState<LearnActivitySignal | null>(
+    'learn.activitySignal',
+    () => null
+  )
 
   function currentUserId(): number | null {
     const { user } = useSanctumAuth<{ id: number }>()
@@ -452,6 +499,71 @@ export const useLearnApi = () => {
     return dbCache.getAnswers(userId, learnId)
   }
 
+  // Актуальные штрихи-комментарии преподавателя: GET /learns/{learn}.
+  // В корне ответа лежит тот же grader_comment, что у begin/save, но свежий.
+  // Через request, а не get: GET-кэш useApi здесь только помешал бы.
+  async function fetchGraderComment(learnId: number): Promise<LearnGraderComment[]> {
+    const learn = await api.request<{ grader_comment?: unknown }>(
+      'GET',
+      `/learns/${learnId}`,
+      { silent: true }
+    )
+    return graderCommentOf(learn?.grader_comment)
+  }
+
+  /**
+   * Тихая реакция на push `LessonCommentsChanged:<lesson_id>`.
+   *
+   * 1. Перезапрашивает комментарии с сервера (источник правды — GET /learns/{learn}).
+   * 2. Кладёт их в IndexedDB (useLearnDBcache), чтобы пережили перезагрузку.
+   * 3. Публикует в commentsSignal — открытая страница /app/learn/<lesson_id>
+   *    применит слой комментариев к доскам, не перезагружая прохождение:
+   *    штрихи ученика (включая только что нарисованные) остаются как есть.
+   *
+   * Идемпотентно: два push подряд = два одинаковых обновления.
+   * Ошибки глушим — сигнал всего лишь «перезапроси актуальное».
+   */
+  async function syncLessonComments(lessonId: number, learnId: number | null): Promise<void> {
+    const userId = currentUserId()
+
+    try {
+      // В push всегда есть data.learn_id; страховка, если его вдруг не будет —
+      // id прохождения из локального кэша по уроку.
+      let targetLearnId = learnId
+      if ((targetLearnId == null || !Number.isFinite(targetLearnId)) && userId !== null) {
+        targetLearnId = (await dbCache.getLearn(userId, lessonId))?.id ?? null
+      }
+      if (targetLearnId == null || !Number.isFinite(targetLearnId)) return
+
+      const comments = await fetchGraderComment(targetLearnId)
+
+      if (userId !== null) {
+        await dbCache.updateLearnGraderComment(userId, targetLearnId, comments)
+      }
+
+      commentsSignal.value = {
+        lessonId,
+        learnId: targetLearnId,
+        comments,
+        at: Date.now()
+      }
+    } catch {
+      // Нет сети/сессии — сигнал не применился; страница увидит актуальные
+      // комментарии при следующей загрузке прохождения.
+    }
+  }
+
+  /**
+   * Публикация сигнала учителю: `learnSaved:<learn_id>` / `learnDone:<learn_id>`.
+   * Сам по себе данных не запрашивает — открытая страница проверки перечитает
+   * прохождение сама (см. GradeProcessor), закрытая просто ничего не делает:
+   * актуальные данные придут при следующем открытии.
+   */
+  function notifyLearnActivity(learnId: number, isDone: boolean): void {
+    if (!Number.isFinite(learnId)) return
+    activitySignal.value = { learnId: Number(learnId), isDone, at: Date.now() }
+  }
+
   // Список прохождений «моих» пользователей: GET /teacher/learns.
   // Поиск + фильтры + пагинация. Пустые фильтры в запрос не попадают.
   async function teacherLearns(
@@ -481,5 +593,18 @@ export const useLearnApi = () => {
     return res.data ?? []
   }
 
-  return { begin, snapshot, saveLearn, markDone, getAnswers, teacherLearns, taxonomyTree }
+  return {
+    begin,
+    snapshot,
+    saveLearn,
+    markDone,
+    getAnswers,
+    teacherLearns,
+    taxonomyTree,
+    fetchGraderComment,
+    syncLessonComments,
+    commentsSignal,
+    notifyLearnActivity,
+    activitySignal
+  }
 }

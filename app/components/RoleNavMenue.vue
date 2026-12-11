@@ -85,12 +85,15 @@ const navItemsByRoles: Record<string, NavEntry[]> = {
     { label: 'Курсы', icon: 'i-lucide-graduation-cap', to: '/courses' },
     { label: '?Дневник', icon: 'i-lucide-calendar-days', to: '/student-sheduler' },
     { label: '?Успехи', icon: 'i-lucide-trophy', to: '/student-grades' },
+    { separator: true },
     { label: '?AI ученика', icon: 'i-lucide-sparkles', to: '/student-ai' },
   ],
   teacher: [
     { label: 'Работы', icon: 'i-lucide-file-check-2', to: '/grade' },
+    { label: '?Курсы', icon: 'i-lucide-graduation-cap', to: '/teacher-courses' },
     { label: '?Журнал', icon: 'i-lucide-calendar-check', to: '/teacher-sheduler' },
     { label: '?Прогресс', icon: 'i-lucide-chart-line', to: '/teacher-grades' },
+    { separator: true },
     { label: '?AI преподавателя', icon: 'i-lucide-bot', to: '/teacher-ai' },
     // 👇 сепаратор: просто запись в массиве, рендерится как USeparator
     { separator: true },

@@ -38,6 +38,13 @@ export interface WhiteboardHandle {
    * и этот метод не вызывается.
    */
   loadStrokes?: (input: InkDocument | InkStroke[]) => void
+  /**
+   * Идёт рисование (есть незавершённый штрих). Тихое обновление чужих
+   * штрихов (push learnSaved) такие доски пропускает, чтобы не потерять штрих.
+   */
+  isDrawing?: () => boolean
+  /** Загрузить слой штрихов комментатора — не трогает owner-слой (strokes). */
+  loadCommentatorStrokes?: (input: InkDocument | InkStroke[]) => void
   /** Текущая высота доски (CSS px), 0 — доска ещё не отрисована. */
   getHeight?: () => number
   /** Текущая ширина доски (CSS px), 0 — доска ещё не отрисована. */
