@@ -64,8 +64,19 @@ function isSupported(): boolean {
 /** Регистрирует (или находит уже зарегистрированный) Service Worker. */
 async function getRegistration(): Promise<ServiceWorkerRegistration> {
   const existing = await navigator.serviceWorker.getRegistration(SW_SCOPE)
-  if (existing) return existing
-  const reg = await navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE })
+
+  if (existing) {
+    // Подтянуть свежий sw.js: иначе после фикса push-обработчика старый SW
+    // может оставаться активным до следующей навигации/перезагрузки.
+    await existing.update().catch(() => {})
+    await navigator.serviceWorker.ready
+    return existing
+  }
+
+  const reg = await navigator.serviceWorker.register(SW_URL, {
+    scope: SW_SCOPE,
+    updateViaCache: 'none'
+  })
   await navigator.serviceWorker.ready
   return reg
 }

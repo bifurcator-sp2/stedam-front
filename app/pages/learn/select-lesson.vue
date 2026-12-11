@@ -1,8 +1,8 @@
 <script setup lang="ts">
 
 
-const title = 'Уроки'
-const description = 'Stedam уроки'
+const title = 'Работы'
+const description = 'Stedam работы'
 
 definePageMeta({
   layout: 'main',

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const route = useRoute()
 
 const props = defineProps<{
@@ -9,11 +9,54 @@ const props = defineProps<{
   isExpanded: boolean
 }>()
 
+/** Обычный пункт меню — ссылка. */
 interface NavItem {
   label: string
   icon: string
   to: string
   isSystem?: boolean
+  /** Дискриминатор: у обычного пункта сепаратора быть не может. */
+  separator?: false
+}
+
+/**
+ * Виды сепараторов. Сейчас реально поддерживается только линия (USeparator),
+ * но новый вид добавляется здесь + веткой в `separatorProps`.
+ */
+type NavSeparatorVariant = 'line'
+
+/**
+ * Сепаратор в меню — способ визуально разделить группы пунктов.
+ * Использование: `{ separator: true }` (по умолчанию — линия из Nuxt UI).
+ */
+interface NavSeparator {
+  separator: true
+  /** Вид сепаратора, по умолчанию `line`. */
+  variant?: NavSeparatorVariant
+  /** Необязательная подпись внутри сепаратора (например, заголовок группы). */
+  label?: string
+}
+
+/** Всё, что может лежать в массиве пунктов меню. */
+type NavEntry = NavItem | NavSeparator
+
+function isSeparator(entry: NavEntry): entry is NavSeparator {
+  return entry.separator === true
+}
+
+/**
+ * Пропсы `USeparator` для конкретного вида сепаратора.
+ * Новый `NavSeparatorVariant` → новая ветка `switch`.
+ */
+function separatorProps(entry: NavSeparator) {
+  switch (entry.variant ?? 'line') {
+    case 'line':
+    default:
+      return {
+        label: entry.label,
+        class: 'my-1',
+      }
+  }
 }
 
 const { roles, allRoles } = useAuth()
@@ -24,6 +67,7 @@ const { getActiveRole } = useActiveRole()
 const activeRole = computed(() => getActiveRole())
 
 const navItemsShared: NavItem[] = [
+  { separator: true },
   { label: 'Профиль', icon: 'i-lucide-circle-user', to: '/profile' },
   { label: 'Заявки', icon: 'i-lucide-send', to: '/my-queries' },
   { label: 'Уведомления', icon: 'i-lucide-bell-ring', to: '/notifications' },
@@ -31,22 +75,28 @@ const navItemsShared: NavItem[] = [
   { label: t('privacy.title'), icon: 'i-lucide-cookie', to: '/privacy' },
 ]
 
-const navItemsByRoles: Record<string, NavItem[]> = {
+const navItemsByRoles: Record<string, NavEntry[]> = {
   admin: [
     { label: 'Конструктор блоков', icon: 'i-lucide-blocks', to: '/construct' },
   ],
 
   student: [
-    { label: 'Текущие занятия',   icon: 'i-lucide-circle-play',    to: '/learn/select-lesson' },
-    { label: 'Учебные курсы',     icon: 'i-lucide-graduation-cap', to: '/learn' },
-    { label: 'Пройденный материал', icon: 'i-lucide-book-check',   to: '/learned' },
-    { label: 'Мои оценки',        icon: 'i-lucide-award',          to: '/grades' },
+    { label: 'Работы', icon: 'i-lucide-notebook-pen', to: '/learn/select-lesson' },
+    { label: 'Курсы', icon: 'i-lucide-graduation-cap', to: '/courses' },
+    { label: '?Дневник', icon: 'i-lucide-calendar-days', to: '/student-sheduler' },
+    { label: '?Успехи', icon: 'i-lucide-trophy', to: '/student-grades' },
+    { label: '?AI ученика', icon: 'i-lucide-sparkles', to: '/student-ai' },
   ],
   teacher: [
-    { label: 'Курсы',    icon: 'i-lucide-library',          to: '/teacher-courses' },
-    { label: 'Работы учеников',    icon: 'i-lucide-graduation-cap',          to: '/grade' },
-    { label: 'Уроки',    icon: 'i-lucide-presentation',     to: '/teacher-lessons' },
-    { label: 'Задания',  icon: 'i-lucide-clipboard-check',  to: '/teacher-tests' },
+    { label: 'Работы', icon: 'i-lucide-file-check-2', to: '/grade' },
+    { label: '?Журнал', icon: 'i-lucide-calendar-check', to: '/teacher-sheduler' },
+    { label: '?Прогресс', icon: 'i-lucide-chart-line', to: '/teacher-grades' },
+    { label: '?AI преподавателя', icon: 'i-lucide-bot', to: '/teacher-ai' },
+    // 👇 сепаратор: просто запись в массиве, рендерится как USeparator
+    { separator: true },
+    { label: 'Курсы', icon: 'i-lucide-library', to: '/teacher-courses' },
+    { label: 'Уроки', icon: 'i-lucide-presentation', to: '/teacher-lessons' },
+    { label: 'Задания', icon: 'i-lucide-clipboard-check', to: '/teacher-tests' },
   ],
 
   parent: [
@@ -57,14 +107,30 @@ const navItemsByRoles: Record<string, NavItem[]> = {
   ],
 }
 
-const navItems = computed<NavItem[]>(() => {
-  const items: NavItem[] = []
+/**
+ * Добавляет записи в итоговый список, следя за тем, чтобы сепаратор
+ * не оказался первым и не дублировался (два подряд).
+ */
+function pushEntries(target: NavEntry[], source: NavEntry[]) {
+  for (const entry of source) {
+    if (isSeparator(entry)) {
+      const last = target[target.length - 1]
+      if (!last || isSeparator(last)) continue
+      target.push(entry)
+      continue
+    }
+    target.push(entry)
+  }
+}
+
+const navItems = computed<NavEntry[]>(() => {
+  const items: NavEntry[] = []
   const addedRoles = new Set<string>()
 
   // 1. Активная роль
   const current = activeRole.value
   if (current && navItemsByRoles[current]) {
-    items.push(...navItemsByRoles[current])
+    pushEntries(items, navItemsByRoles[current])
     addedRoles.add(current)
   }
 
@@ -73,16 +139,20 @@ const navItems = computed<NavItem[]>(() => {
   const systemRoles = (roles.value ?? []).filter(r => !publicRoleNames.includes(r))
 
   systemRoles.forEach((roleName) => {
-    if (!addedRoles.has(roleName) && navItemsByRoles[roleName]) {
-      items.push(
-        ...navItemsByRoles[roleName].map(item => ({ ...item, isSystem: true })),
-      )
-      addedRoles.add(roleName)
-    }
+    if (addedRoles.has(roleName) || !navItemsByRoles[roleName]) return
+
+    pushEntries(items, navItemsByRoles[roleName].map(entry =>
+      isSeparator(entry) ? entry : { ...entry, isSystem: true },
+    ))
+    addedRoles.add(roleName)
   })
 
   // 3. Общие пункты
-  items.push(...navItemsShared)
+  pushEntries(items, navItemsShared)
+
+  // Сепаратор не должен «висеть» в конце меню
+  const last = items[items.length - 1]
+  if (last && isSeparator(last)) items.pop()
 
   return items
 })
@@ -99,8 +169,9 @@ watch(
     // на первый «ролевой» пункт. Иначе при ещё не загруженных roles
     // пользователя выкинет на /profile.
     const sharedPaths = new Set(navItemsShared.map(i => i.to))
-    const firstRoleItem = items.find(i => !sharedPaths.has(i.to))
+    const firstRoleItem = items.find((i): i is NavItem => !isSeparator(i) && !sharedPaths.has(i.to))
 
+    // Сепараторы не являются пунктами для редиректа
     if (!firstRoleItem) return
 
     navigateTo(firstRoleItem.to, { replace: true })
@@ -112,30 +183,45 @@ watch(
 
 <template>
   <ul class="space-y-1 px-2">
-    <li v-for="item in navItems" :key="item.to">
-      <NuxtLink
-        :to="item.to"
-        class="flex items-center gap-3 px-3 py-2 rounded-md text-sm
-               text-default hover:bg-elevated transition-colors"
-        :class="isIcons ? 'justify-center' : ''"
-        :title="isIcons ? item.label : undefined"
+    <template
+      v-for="(entry, index) in navItems"
+      :key="isSeparator(entry) ? `separator-${index}` : entry.to"
+    >
+      <!-- Сепаратор: { separator: true } -->
+      <li
+        v-if="isSeparator(entry)"
+        class="py-1.5"
+        role="presentation"
       >
-        <!-- Основная иконка -->
-        <UIcon :name="item.icon" class="w-5 h-5 shrink-0" />
+        <USeparator v-bind="separatorProps(entry)" />
+      </li>
 
-        <!-- Текст и замочек (показываем только если меню развернуто) -->
-        <template v-if="isExpanded">
-          <span class="truncate flex-1">{{ item.label }}</span>
+      <!-- Пункт меню -->
+      <li v-else>
+        <NuxtLink
+          :to="entry.to"
+          class="flex items-center gap-3 px-3 py-2 rounded-md text-sm
+                 text-default hover:bg-elevated transition-colors"
+          :class="isIcons ? 'justify-center' : ''"
+          :title="isIcons ? entry.label : undefined"
+        >
+          <!-- Основная иконка -->
+          <UIcon :name="entry.icon" class="w-5 h-5 shrink-0" />
 
-          <!-- Иконка замочка для системных ролей -->
-          <UIcon
-            v-if="item.isSystem"
-            name="i-lucide-lock"
-            class="w-3.5 h-3.5 text-muted shrink-0"
-            title="Системная роль"
-          />
-        </template>
-      </NuxtLink>
-    </li>
+          <!-- Текст и замочек (показываем только если меню развернуто) -->
+          <template v-if="isExpanded">
+            <span class="truncate flex-1">{{ entry.label }}</span>
+
+            <!-- Иконка замочка для системных ролей -->
+            <UIcon
+              v-if="entry.isSystem"
+              name="i-lucide-lock"
+              class="w-3.5 h-3.5 text-muted shrink-0"
+              title="Системная роль"
+            />
+          </template>
+        </NuxtLink>
+      </li>
+    </template>
   </ul>
 </template>

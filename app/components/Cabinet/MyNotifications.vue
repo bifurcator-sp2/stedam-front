@@ -7,6 +7,8 @@ interface NotificationItem {
   id: string
   type: string
   data: Record<string, unknown>
+  /** Локализованная дата уведомления («10 минут назад»). */
+  date?: string
   /** Прочитано ли уведомление (с бэкенда). */
   read?: boolean
 }
@@ -29,6 +31,8 @@ interface NotificationsResponse {
 }
 
 const api = useApi()
+// Счётчик непрочитанных для индикатора у аватара (UserAvatarMenu.vue).
+const { refreshUnreadCount } = useNotifications()
 
 const searchInput = ref('')
 const items = ref<NotificationItem[]>([])
@@ -123,6 +127,8 @@ async function flushReads() {
       notifications_ids: ids,
     }, { silent: true })
     ids.forEach(id => pendingReadIds.delete(id))
+    // Прочитали — сразу гасим индикатор на аватаре (без ожидания перезагрузки).
+    void refreshUnreadCount()
   } catch {
     // Оставим id в очереди — повторим на следующем тике.
   } finally {
@@ -214,6 +220,13 @@ onBeforeUnmount(() => {
                 :item="item"
                 :action-types="actionTypesByName"
                 @decided="loadNotifications(true)"
+                @read="onRead"
+              />
+
+              <!-- Запись на курс (CourseAssignment) — отдельный шаблон -->
+              <CabinetNotificationTypesCourseAssignment
+                v-else-if="item.type === 'CourseAssignment'"
+                :item="item"
                 @read="onRead"
               />
 

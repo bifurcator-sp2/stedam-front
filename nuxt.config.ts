@@ -14,10 +14,48 @@ export default defineNuxtConfig({
     '@xiaobailong/web-update-notice-plugin/nuxt',
   ],
 
+  // ⚠️ Приложение собирается как SPA (`ssr: false`) со статическим пресетом,
+  // т.е. серверного эндпоинта `/api/_nuxt_icon` в production нет и иконки
+  // тянутся в рантайме напрямую с https://api.iconify.design.
+  // Без доступа в интернет (или при COEP) они просто не отрисовываются —
+  // поэтому все иконки приложения должны быть вшиты в клиентский бандл.
   icon: {
     mode: 'svg',
+    // Нужен только для резолва коллекций (`i-lucide-*` → `lucide:*`) в appConfig.
     serverBundle: {
       collections: ['lucide'],
+    },
+    clientBundle: {
+      // Собираем иконки из исходников (vue/ts/md/...), а не из сети.
+      scan: {
+        globInclude: ['**/*.{vue,jsx,tsx,ts,js,mjs,md,mdc,mdx,yml,yaml}'],
+      },
+      // Явный список иконок меню — страховка на случай, если сканер
+      // не увидит динамически собранные имена. Формат строго `prefix:name`
+      // (не `i-lucide-*`, иначе сборка падает с "Invalid icon").
+      icons: [
+        'lucide:circle-user',
+        'lucide:send',
+        'lucide:bell-ring',
+        'lucide:users-round',
+        'lucide:cookie',
+        'lucide:blocks',
+        'lucide:notebook-pen',
+        'lucide:graduation-cap',
+        'lucide:calendar-days',
+        'lucide:trophy',
+        'lucide:sparkles',
+        'lucide:file-check-2',
+        'lucide:calendar-check',
+        'lucide:chart-line',
+        'lucide:bot',
+        'lucide:library',
+        'lucide:presentation',
+        'lucide:clipboard-check',
+        'lucide:users',
+        'lucide:book-open',
+      ],
+      sizeLimitKb: 512,
     },
   },
 

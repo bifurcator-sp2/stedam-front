@@ -2,6 +2,23 @@
 const { t } = useI18n()
 const { user } = useSanctumAuth()
 const { publicRoles, setActiveRole, getActiveRole } = useActiveRole()
+const { unreadCount, unreadOverflow, refreshUnreadCount, resetUnreadCount } = useNotifications()
+
+// Кружок с числом непрочитанных: «99+», когда больше, чем влезает в одну
+// страницу GET /notifications (см. useNotifications).
+const MAX_BADGE = 99
+const unreadBadge = computed(() => {
+  if (!unreadCount.value) return ''
+  return unreadCount.value > MAX_BADGE || unreadOverflow.value
+    ? `${MAX_BADGE}+`
+    : String(unreadCount.value)
+})
+
+// Вход/выход без перезагрузки: обновляем счётчик (или гасим индикатор).
+watch(user, (current) => {
+  if (current) refreshUnreadCount()
+  else resetUnreadCount()
+})
 
 const currentActiveRole = ref(getActiveRole())
 
@@ -74,6 +91,9 @@ onMounted(() => {
   document.addEventListener('keydown', onKeydown)
   window.addEventListener('scroll', onScrollOrResize, true)
   window.addEventListener('resize', onScrollOrResize)
+
+  // Первичный (и единственный при монтировании) тихий запрос счётчика.
+  if (user.value) refreshUnreadCount()
 })
 
 onBeforeUnmount(() => {
@@ -111,6 +131,16 @@ function handleRoleClick(roleName: string) {
       <img v-if="user?.avatar" :src="user.avatar" :alt="user?.name" class="w-full h-full object-cover" />
       <span v-else class="text-sm">{{ initials || '?' }}</span>
     </button>
+
+    <!-- Индикатор непрочитанных: снаружи кнопки, иначе overflow-hidden его срежет.
+         Кликабельный — ведёт на страницу уведомлений (/app/notifications). -->
+    <NuxtLink
+      v-if="unreadBadge"
+      to="/notifications"
+      class="absolute -top-1 -right-1 z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--ui-color-error,#dc2626)] px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-white transition hover:scale-110"
+      :title="`Непрочитанных уведомлений: ${unreadCount}`"
+      :aria-label="`Непрочитанных уведомлений: ${unreadCount}. Перейти к уведомлениям`"
+    >{{ unreadBadge }}</NuxtLink>
 
     <Teleport to="body">
       <Transition

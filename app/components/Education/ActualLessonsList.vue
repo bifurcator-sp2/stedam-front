@@ -1,4 +1,5 @@
 <!-- app/components/Education/ActualLessonsList.vue -->
+<!-- depricated -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ACTUAL_LESSON_SCOPES, gradeMarkColor, normalizeGradeToRuScale, resolveActualLessonScopeMeta } from '~/types/lesson'

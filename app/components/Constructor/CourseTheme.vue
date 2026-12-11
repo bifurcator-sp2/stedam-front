@@ -754,7 +754,7 @@ const hasStackedHomeWork = computed<boolean>(() =>
       <div
         v-if="theme.lessons.length"
         ref="trackRef"
-        class="flex items-start gap-1 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:thin] snap-x snap-mandatory"
+        class="lesson-track flex items-start gap-1 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:thin] snap-x snap-mandatory"
         :class="hasStackedHomeWork ? 'pb-3' : 'pt-1 pb-1'"
         :style="{ isolation: 'isolate' }"
         @scroll.passive="updateScrollState"
@@ -821,8 +821,9 @@ const hasStackedHomeWork = computed<boolean>(() =>
             role="button"
             tabindex="0"
             :draggable="!readOnly"
-            class="lesson-card group/lesson relative isolate min-h-[90px] w-[200px] shrink-0 snap-start cursor-grab rounded-lg border py-2.5 pl-3.5 pr-2.5 text-left shadow-sm outline-none transition-[transform,box-shadow,border-color] [background-color:var(--ui-bg-elevated,#f1f5f9)] [border-color:var(--ui-border,#e5e7eb)] active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]/40"
+            class="lesson-card group/lesson relative isolate min-h-[90px] w-[200px] shrink-0 snap-start rounded-lg border py-2.5 pl-3.5 pr-2.5 text-left shadow-sm outline-none transition-[transform,box-shadow,border-color] [background-color:var(--ui-bg-elevated,#f1f5f9)] [border-color:var(--ui-border,#e5e7eb)] focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]/40"
             :class="[
+              readOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing',
               isStackedHomeWork(index)
                 ? '-ml-[228px] translate-y-[8px] shadow-md'
                 : 'hover:shadow',
@@ -979,7 +980,7 @@ const hasStackedHomeWork = computed<boolean>(() =>
         @dragleave="onSlotDragLeave($event, 0)"
         @drop="onSlotDrop($event, 0)"
       >
-        {{ draggingHomeWork ? 'Тема не может начинаться с домашней работы' : 'Перетащите урок сюда' }}
+        {{ readOnly ? 'Уроков пока нет' : (draggingHomeWork ? 'Тема не может начинаться с домашней работы' : 'Перетащите урок сюда') }}
       </div>
     </div>
   </section>
@@ -1017,5 +1018,42 @@ const hasStackedHomeWork = computed<boolean>(() =>
 
 .lesson-card:hover .lesson-title-inner.overflowed {
   transform: translateX(var(--title-scroll-distance, 0px));
+}
+
+/* ==================== Печать ==================== */
+@media print {
+  /* Тема не должна разрываться между страницами. */
+  section[data-theme] {
+    break-inside: avoid;
+    margin-bottom: 8mm;
+  }
+
+  /* Лента уроков печатается списком, без горизонтальной прокрутки. */
+  .lesson-track {
+    display: block !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  /* home_work в печати — обычная карточка, без сдвига под предыдущую. */
+  .lesson-card {
+    width: 100% !important;
+    margin: 0 0 2mm 0 !important;
+    transform: none !important;
+    break-inside: avoid;
+  }
+
+  /* Длинное название урока показываем целиком, без прокрутки. */
+  .lesson-title {
+    overflow: visible !important;
+    white-space: normal !important;
+    text-overflow: clip !important;
+  }
+
+  .lesson-title-inner {
+    transform: none !important;
+    transition: none !important;
+    white-space: normal !important;
+  }
 }
 </style>
