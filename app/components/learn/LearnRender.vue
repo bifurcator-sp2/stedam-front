@@ -310,7 +310,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
+  <div class="flex flex-col gap-4 select-none" style="-webkit-touch-callout: none;">
     <div
       v-for="block in blocks"
       :key="block.localId"

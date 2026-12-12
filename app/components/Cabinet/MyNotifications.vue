@@ -265,6 +265,13 @@ onBeforeUnmount(() => {
                 @read="onRead"
               />
 
+              <!-- Ученик получил отметку (studentGradedLearn) — отдельный шаблон -->
+              <CabinetNotificationTypesStudentGradedLearn
+                v-else-if="item.type === 'studentGradedLearn'"
+                :item="item"
+                @read="onRead"
+              />
+
               <!-- Обычное уведомление -->
               <CabinetNotificationTypesFallback
                 v-else

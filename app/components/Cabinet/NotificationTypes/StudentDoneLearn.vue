@@ -137,7 +137,7 @@ const parts = computed<TextPart[]>(() => {
     </div>
 
     <p
-      v-if="parts.length"
+      v-if="parts.length || learnId !== null"
       class="mt-1 text-sm leading-relaxed text-[var(--ui-text,#374151)]"
     >
       <template
@@ -151,23 +151,28 @@ const parts = computed<TextPart[]>(() => {
         />
         <span
           v-else-if="part.kind === 'lesson'"
-          class="font-medium text-[var(--ui-text-highlighted,#111827)]"
+          class="font-bold text-[var(--ui-text-highlighted,#111827)]"
         >{{ lessonTitle }}</span>
         <span v-else>{{ part.value }}</span>
       </template>
-    </p>
 
-    <!-- Единственная ссылка на оценивание: сразу открывает /grade/{learn_id} -->
-    <NuxtLink
-      v-if="learnId !== null"
-      :to="`/grade/${learnId}`"
-      class="mt-3 inline-flex items-center gap-1.5 text-sm font-medium text-[var(--ui-primary,#2563eb)] hover:underline"
-    >
-      <UIcon
-        name="i-lucide-clipboard-check"
-        class="size-4"
-      />
-      Оценить {{ lessonTitle }}
-    </NuxtLink>
+      <!-- Ссылка на оценивание идёт в одной строке с текстом: сразу открывает /grade/{learn_id} -->
+      <template v-if="learnId !== null">
+        <span
+          v-if="parts.length"
+          class="text-[var(--ui-text-muted,#9ca3af)]"
+        >&nbsp;—&nbsp;</span>
+        <NuxtLink
+          :to="`/grade/${learnId}`"
+          class="inline-flex items-center gap-1.5 whitespace-nowrap align-middle font-medium text-[var(--ui-primary,#2563eb)] hover:underline"
+        >
+          <UIcon
+            name="i-lucide-clipboard-check"
+            class="size-4"
+          />
+          Оценить
+        </NuxtLink>
+      </template>
+    </p>
   </div>
 </template>

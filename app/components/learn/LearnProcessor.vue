@@ -132,6 +132,9 @@ const currentLearnId = ref<number | null>(null)
 const savePending = ref(false)
 // Фоновая (тихая) запись ответов: индикация в кнопке, без оверлея.
 const silentPending = ref(false)
+// Пока идёт тихая запись, мог прийти ещё один штрих: после неё повторим,
+// иначе последний штрих перед паузой останется несохранённым.
+let silentQueued = false
 
 // Гасим цикл фраз, когда шаг закончился (или его сменил новый прогон).
 let phraseTimer: ReturnType<typeof setTimeout> | null = null
@@ -608,9 +611,14 @@ const canRetry = computed(() => {
 // Ошибки не показываем: следующая тихая запись или обычное сохранение повторит.
 async function saveSilently() {
   const learnId = currentLearnId.value
-  if (learnId == null || silentPending.value) return
+  if (learnId == null) return
+  if (silentPending.value) {
+    silentQueued = true
+    return
+  }
 
   silentPending.value = true
+  silentQueued = false
   const savedAnswers = withAnswerSizes(lessonRef.value?.getWhiteboardStrokes?.() ?? [])
   const savedHeights = currentWhiteboardHeights(savedAnswers)
   const savedWidths = currentWhiteboardWidths(savedAnswers)
@@ -628,6 +636,11 @@ async function saveSilently() {
   if (elapsed < SILENT_INDICATOR_MS) await delay(SILENT_INDICATOR_MS - elapsed)
 
   silentPending.value = false
+  if (silentQueued) {
+    silentQueued = false
+    // Не await: следующая запись тоже тихая, индикатор уже свободен.
+    void saveSilently()
+  }
 }
 
 // Сохраняет прохождение: собирает штрихи всех белых досок урока

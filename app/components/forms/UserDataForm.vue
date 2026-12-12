@@ -14,10 +14,25 @@ interface InkSettings {
   bgScale?: number
   bgColor?: string
   pressureEnabled?: boolean
-  minPressureWidth?: number
-  maxPressureWidth?: number
+  /** @deprecated Легаси-множитель максимального давления: только для миграции в pscale. */
+  maxPressureWidth?: number | null
   smoothingEnabled?: boolean
+  /** Сглаживание 0..100 (эталон pen.js: smoothing). */
+  smoothing?: number
+  /** Легаси-имя сглаживания из старых профилей. */
   stabilizer?: number
+  /** Прибавка радиуса при полном давлении, px (эталон pen.js: pscale). */
+  pscale?: number | null
+  /** Вытянутость пятна: расстояние между фокусами 2c, px (0 — круг, ≤ 2R). */
+  focal?: number
+  /** Угол наклона пятна, градусы (0–180). */
+  penAngle?: number
+  /** Учитывать наклон пера (tiltX/tiltY). */
+  tiltEnabled?: boolean
+  /** Жёсткость краёв пятна, % (100 — чёткий край). */
+  hardness?: number
+  /** Только перо: ладонь и мышь не пишут (эталон settings.js: penOnly). */
+  penOnly?: boolean
 }
 
 const { t } = useI18n()
@@ -40,9 +55,39 @@ const bgOptions = [
 
 const presetColors = ['#d1d5db', '#93c5fd', '#86efac', '#fde047', '#fca5a5', '#c4b5fd']
 
+// Пресеты эталона (pen.js: PEN_PRESETS) в терминах наших настроек:
+// R эталона = penSize/2, поэтому penSize = 2R; pscale — единственная
+// кривая давления (база R). Старые min/max в UI больше не показываются.
+interface PenPreset { name: string, patch: Partial<InkSettings> }
+const PEN_PRESETS: PenPreset[] = [
+  { name: 'Гелевое перо', patch: { penSize: 0.8, focal: 0, penAngle: 0, hardness: 100, smoothing: 20, smoothingEnabled: true, pressureEnabled: true, pscale: 1.2, tiltEnabled: false } },
+  { name: 'Капилляр', patch: { penSize: 1.6, focal: 0, penAngle: 0, hardness: 90, smoothing: 30, smoothingEnabled: true, pressureEnabled: true, pscale: 1.6, tiltEnabled: false } },
+  { name: 'Маркер', patch: { penSize: 3.6, focal: 0, penAngle: 0, hardness: 25, smoothing: 45, smoothingEnabled: true, pressureEnabled: false, pscale: 0, tiltEnabled: false } },
+  { name: 'Кисть', patch: { penSize: 5.6, focal: 2, penAngle: 60, hardness: 45, smoothing: 55, smoothingEnabled: true, pressureEnabled: true, pscale: 3, tiltEnabled: true } },
+]
+
 // ★ Снимок Ink-настроек из стора с дефолтами для старых профилей.
 // Тип-каст безопасен: старые профили не имеют новых полей, `??` подставит дефолты.
 const ink0 = (userData.value?.settings?.ink ?? {}) as InkSettings
+
+// Миграция старой кривой min/max в pscale. Полное нажатие сохраняем:
+// старый max был R·max, новый — R + pscale; значит pscale = R·(max−1).
+// Если pscale уже задан — берём его; если старых полей нет — эталонные 0.6.
+function initialPscale(ink: InkSettings): number {
+  const raw = ink.pscale
+  if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+    return Math.max(0, Math.min(3, Number(raw)))
+  }
+  const radius = (Number(ink.penSize) || 3) / 2
+  const rawLegacyMax = ink.maxPressureWidth
+  const legacyMax = rawLegacyMax === null || rawLegacyMax === undefined
+    ? Number.NaN
+    : Number(rawLegacyMax)
+  if (Number.isFinite(legacyMax)) {
+    return Math.max(0, Math.min(3, radius * Math.max(0, legacyMax - 1)))
+  }
+  return 0.6
+}
 
 // Локальный стейт формы (инициализируется из глобального профиля)
 const state = reactive({
@@ -65,10 +110,18 @@ const state = reactive({
       bgColor: ink0.bgColor ?? '#d1d5db',
       // ★ новые — поведение пера
       pressureEnabled: ink0.pressureEnabled ?? true,
-      minPressureWidth: ink0.minPressureWidth ?? 0.5,
-      maxPressureWidth: ink0.maxPressureWidth ?? 2,
       smoothingEnabled: ink0.smoothingEnabled ?? true,
+      // Эталонное сглаживание 0..100: старые профили хранят его как stabilizer.
+      smoothing: ink0.smoothing ?? ((ink0.stabilizer ?? 0) > 0 ? ink0.stabilizer : 30),
       stabilizer: ink0.stabilizer ?? 0,
+      // Единственная кривая давления: R + pressure·pscale. Старые min/max
+      // мигрированы в число при инициализации формы.
+      pscale: initialPscale(ink0),
+      focal: ink0.focal ?? 0,
+      penAngle: ink0.penAngle ?? 0,
+      tiltEnabled: ink0.tiltEnabled ?? false,
+      hardness: ink0.hardness ?? 100,
+      penOnly: ink0.penOnly ?? false,
     },
   },
 })
@@ -76,12 +129,68 @@ const state = reactive({
 const inkRef = ref<any>(null)
 const wbRef = ref<any>(null)
 
-// Обработчик события от Whiteboard
+// Очистить пример, чтобы сразу проверить пресет/параметры новыми штрихами.
+function clearPreview() {
+  wbRef.value?.clear?.()
+}
+
+// Обработчик события от Whiteboard. Распознавание откладываем (600 мс):
+// в эталоне оно тоже не стартует во время письма и живёт в воркере.
 function onStrokeEnd(strokes: any[]) {
-  // Передаём штрихи в распознаватель
-  if (inkRef.value) {
-    inkRef.value.recognizeNow(strokes)
+  if (inkRef.value?.scheduleRecognize) inkRef.value.scheduleRecognize(strokes)
+  else inkRef.value?.recognizeNow?.(strokes)
+}
+
+// ==================== Настройки кисти (эталон pen.js) ====================
+const penSettings = computed(() => state.settings.ink)
+
+// 2c ≤ 2R = penSize; у эталона ещё и не больше 3 px.
+const focalMax = computed(() => Math.max(0, Math.min(3, Number(penSettings.value.penSize) || 0)))
+const focalHelp = computed(() => `0 — круг, максимум ${focalMax.value} px — линия; не больше 2R`)
+
+function applyPenPreset(preset: PenPreset) {
+  Object.assign(penSettings.value, preset.patch)
+  penSettings.value.smoothingEnabled = true
+  penSettings.value.focal = Math.max(
+    0,
+    Math.min(Number(penSettings.value.focal) || 0, Math.min(3, Number(penSettings.value.penSize) || 3)),
+  )
+}
+
+function isPresetActive(preset: PenPreset): boolean {
+  const current = penSettings.value as Record<string, unknown>
+  return Object.entries(preset.patch).every(([key, expected]) => {
+    const actual = current[key]
+    return typeof expected === 'number'
+      ? Math.abs(Number(actual) - expected) < 1e-3
+      : actual === expected
+  })
+}
+
+// При уменьшении R верхняя граница focal подстраивается (как в эталоне).
+watch(() => state.settings.ink.penSize, (value) => {
+  const max = Math.max(0, Math.min(3, Number(value) || 0))
+  if (Number(state.settings.ink.focal ?? 0) > max) state.settings.ink.focal = max
+})
+
+function clampValue(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+// Перед сохранением приводим значения к диапазонам PEN_LIMITS (pen.js):
+// слайдеры это и так делают, но профиль мог прийти из JSON/старой версии.
+function normalizePenSettings() {
+  const s = state.settings.ink
+  const num = (v: unknown, fallback: number) => {
+    const n = Number(v)
+    return Number.isFinite(n) ? n : fallback
   }
+  s.penSize = clampValue(num(s.penSize, 3), 0.2, 20)
+  s.focal = clampValue(num(s.focal, 0), 0, Math.min(3, s.penSize))
+  s.penAngle = clampValue(num(s.penAngle, 0), 0, 180)
+  s.hardness = clampValue(num(s.hardness, 100), 0, 100)
+  s.pscale = clampValue(num(s.pscale, 0.6), 0, 3)
+  if (s.smoothing != null) s.smoothing = clampValue(num(s.smoothing, 30), 0, 100)
 }
 
 const genderOptions = computed(() => [
@@ -112,6 +221,8 @@ const toast = useToast()
 async function onSubmit(event: FormSubmitEvent<typeof state>) {
   loading.value = true
   try {
+    // Диапазоны пера — как в pen.js (2c ≤ 2R, углы, проценты).
+    normalizePenSettings()
     // ★ settings: event.data.settings содержит все поля, включая новые.
     // saveUserData обновляет глобальный стор → все Whiteboard без props
     // реактивно получают новые настройки.
@@ -123,7 +234,9 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
       gender: event.data.gender || null,
       country_id: event.data.country_id || null,
       direction: event.data.direction || 'ltr',
-      settings: event.data.settings,
+      // Нормализованный state (normalizePenSettings выше), а не сырой event.data:
+      // так в профиль не уедут focal > 2R/NaN из старых данных.
+      settings: state.settings,
     })
 
     toast.add({ title: t('profile.messages.saved'), color: 'success' })
@@ -210,11 +323,7 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
           </div>
 
           <!-- Внешний вид / размеры -->
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-end bg-elevated/50 p-4 rounded-lg border border-default">
-            <UFormField label="Толщина пера (px)">
-              <USlider v-model="state.settings.ink.penSize" :min="1" :max="20" />
-            </UFormField>
-
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-end bg-elevated/50 p-4 rounded-lg border border-default">
             <UFormField label="Размер ластика (px)">
               <USlider v-model="state.settings.ink.eraserSize" :min="10" :max="100" />
             </UFormField>
@@ -232,7 +341,7 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
               </UFormField>
             </div>
 
-            <UFormField label="Цвет линий фона" class="md:col-span-2 lg:col-span-4">
+            <UFormField label="Цвет линий фона" class="md:col-span-2 lg:col-span-3">
               <div class="flex flex-wrap items-center gap-2 mt-1">
                 <button
                   v-for="color in presetColors" :key="color" type="button"
@@ -264,50 +373,105 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
               </UFormField>
 
               <UFormField
+                label="Наклон пера (tilt)"
+                help="Учитывать наклон стилуса: вытягивает пятно и доворачивает его"
+              >
+                <USwitch v-model="state.settings.ink.tiltEnabled" />
+              </UFormField>
+
+              <UFormField
+                label="Только перо"
+                help="Игнорировать ладонь и мышь (palm rejection)"
+              >
+                <USwitch v-model="state.settings.ink.penOnly" />
+              </UFormField>
+
+              <UFormField
                 label="Сглаживание линий"
-                help="Квадратичные кривые вместо прямых сегментов"
+                help="Фильтр дрожания руки: применяется к сохраняемой траектории"
               >
                 <USwitch v-model="state.settings.ink.smoothingEnabled" />
               </UFormField>
 
               <UFormField
-                label="Мин. толщина (×)"
-                help="Множитель при нулевом давлении"
+                label="Толщина пера"
+                help="Диаметр пятна; радиус R = толщина / 2"
+              >
+                <USlider v-model="state.settings.ink.penSize" :min="0.2" :max="20" :step="0.1" />
+              </UFormField>
+
+              <UFormField
+                label="Выразительность (pscale)"
+                help="Сколько px добавляет полное нажатие к радиусу R (эталонная кривая давления)"
               >
                 <USlider
-                  v-model="state.settings.ink.minPressureWidth"
-                  :min="0.1" :max="1" :step="0.05"
+                  v-model="state.settings.ink.pscale"
+                  :min="0" :max="3" :step="0.1"
                   :disabled="!state.settings.ink.pressureEnabled"
                 />
               </UFormField>
 
               <UFormField
-                label="Макс. толщина (×)"
-                help="Множитель при максимальном давлении"
+                label="Вытянутость (2c)"
+                :help="focalHelp"
               >
-                <USlider
-                  v-model="state.settings.ink.maxPressureWidth"
-                  :min="1" :max="3" :step="0.05"
-                  :disabled="!state.settings.ink.pressureEnabled"
-                />
+                <USlider v-model="state.settings.ink.focal" :min="0" :max="focalMax" :step="0.1" />
               </UFormField>
 
               <UFormField
-                label="Стабилизатор"
-                help="Дополнительное сглаживание ввода (0 — выкл., 100 — максимум)"
-                class="md:col-span-2"
+                label="Угол пера"
+                help="Поворот эллипса пятна, 0–180°"
+              >
+                <USlider v-model="state.settings.ink.penAngle" :min="0" :max="180" :step="1" />
+              </UFormField>
+
+              <UFormField
+                label="Жёсткость краёв"
+                help="100 — чёткий край, меньше — мягкое гало"
+              >
+                <USlider v-model="state.settings.ink.hardness" :min="0" :max="100" :step="1" />
+              </UFormField>
+
+              <UFormField
+                label="Сглаживание"
+                help="Сила фильтра дрожания: 0 — без сглаживания, 100 — максимум"
               >
                 <USlider
-                  v-model="state.settings.ink.stabilizer"
-                  :min="0" :max="100" :step="5"
+                  v-model="state.settings.ink.smoothing"
+                  :min="0" :max="100" :step="1"
+                  :disabled="!state.settings.ink.smoothingEnabled"
                 />
               </UFormField>
+
+              <div class="md:col-span-2 space-y-2">
+                <div class="text-sm font-medium text-highlighted">Пресеты</div>
+                <div class="flex flex-wrap gap-2">
+                  <UButton
+                    v-for="preset in PEN_PRESETS"
+                    :key="preset.name"
+                    size="xs"
+                    :color="isPresetActive(preset) ? 'primary' : 'neutral'"
+                    :variant="isPresetActive(preset) ? 'solid' : 'soft'"
+                    @click="applyPenPreset(preset)"
+                  >
+                    {{ preset.name }}
+                  </UButton>
+                </div>
+                <p class="text-xs text-muted">
+                  Пресеты задают R, 2c, угол, давление, pscale, наклон, сглаживание и жёсткость.
+                </p>
+              </div>
             </div>
           </div>
 
           <!-- Превью -->
           <div class="flex flex-col gap-2">
-            <span class="text-sm font-medium text-muted">Предпросмотр</span>
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-medium text-muted">Предпросмотр</span>
+              <UButton size="xs" color="neutral" variant="ghost" @click="clearPreview">
+                Очистить
+              </UButton>
+            </div>
             <div class="w-full h-[300px] border border-default rounded-lg overflow-hidden relative bg-default shadow-inner">
               <!-- Передаём локальный стейт настроек для живого предпросмотра.
                    Изменения в слайдерах/свитчах мгновенно видны в превью. -->

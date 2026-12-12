@@ -124,7 +124,9 @@ function recognizeNow(strokes?: any[]) {
   if (!isPaused && isReady.value) runRecognize()
 }
 
-defineExpose({ recognizeNow, pause, resume })
+// scheduleRecognize — с дебаунсом (используется превью пера: не гоняем OCR
+// на каждый штрих, как и эталонное распознавание после паузы).
+defineExpose({ recognizeNow, scheduleRecognize, pause, resume })
 </script>
 
 <template>

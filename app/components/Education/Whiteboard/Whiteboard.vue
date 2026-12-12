@@ -3,7 +3,7 @@
 import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick, inject } from 'vue'
 import { useProfile } from '~/composables/useProfile'
 import { COMMENTATOR_RED } from '~/utils/commentatorColor'
-import type { InkDocument, InkStroke } from '~/types/ink'
+import type { InkDocument, InkPoint, InkStroke } from '~/types/ink'
 
 // Тип настроек
 interface InkSettings {
@@ -14,10 +14,20 @@ interface InkSettings {
   bgScale?: number
   bgColor?: string
   pressureEnabled?: boolean
-  minPressureWidth?: number
-  maxPressureWidth?: number
+  /** @deprecated Легаси-множитель максимального давления: только для миграции в pscale. */
+  maxPressureWidth?: number | null
   smoothingEnabled?: boolean
+  /** Сглаживание траектории 0..100 (эталон pen.js: pen.smoothing). */
+  smoothing?: number | null
+  /** Легаси-имя сглаживания из старых профилей (эталон pen.js: smoothing). */
   stabilizer?: number
+  /**
+   * Прибавка радиуса пятна при полном давлении, px (эталон pen.js: pen.pscale).
+   * null/не задано — мигрируется из старых min/max (или 0.6 по умолчанию).
+   */
+  pscale?: number | null
+  /** Принимать только перо: ладонь и мышь не пишут (эталон settings.js: penOnly). */
+  penOnly?: boolean
   /** Вытянутость пятна: расстояние между фокусами 2c, px (0 — круг). */
   focal?: number
   /** Угол наклона пятна, градусы (0–180). */
@@ -28,7 +38,19 @@ interface InkSettings {
   hardness?: number
 }
 
-const INK_DEFAULTS: Required<InkSettings> = {
+// Значения после склейки: smoothing = null означает «не задано» и резолвится
+// ниже (из legacy stabilizer); pscale всегда число (мигрируется при склейке).
+type ResolvedInkSettings = Required<Omit<InkSettings, 'smoothing' | 'pscale' | 'maxPressureWidth'>> & {
+  smoothing: number | null
+  /** Всегда число: эталонная кривая R + pressure·pscale. */
+  pscale: number
+}
+
+// Дефолты совпадают с эталоном там, где это не ломает старые профили:
+// сглаживание 30, hardness 100, focal/angle 0, tilt и penOnly выключены.
+// Толщина — из penSize (R = penSize/2, у эталона R=1); давление — только
+// по эталонной кривой R + pressure·pscale (pscale по умолчанию 0.6).
+const INK_DEFAULTS: ResolvedInkSettings = {
   penSize: 3,
   eraserSize: 30,
   bg: 'none',
@@ -36,10 +58,12 @@ const INK_DEFAULTS: Required<InkSettings> = {
   bgScale: 1,
   bgColor: '#d1d5db',
   pressureEnabled: true,
-  minPressureWidth: 0.5,
-  maxPressureWidth: 2,
   smoothingEnabled: true,
+  smoothing: null,
   stabilizer: 0,
+  // Эталонный pscale по умолчанию: R + pressure·pscale (см. pen.js).
+  pscale: 0.6,
+  penOnly: false,
   focal: 0,
   penAngle: 0,
   tiltEnabled: false,
@@ -147,10 +171,12 @@ watch(isReadonly, (readonly) => {
   erasingStrokes = false
   erasedBatch = []
   currentPointerId = null
+  currentPointerType = null
   currentStroke = null
   lastInk = null
   paintedIdx = 0
   stabilizerState = null
+  endGestureShield()
   leaveMoveMode()
   redrawAll()
   setInteraction(false)
@@ -203,25 +229,81 @@ const emit = defineEmits<{
 
 const { userData } = useProfile()
 
-const effectiveSettings = computed<Required<InkSettings>>(() => {
+const effectiveSettings = computed<ResolvedInkSettings>(() => {
   const source = (props.settings
     ?? (userData.value?.settings?.ink as InkSettings | undefined)
     ?? {}) as Partial<InkSettings>
-  return { ...INK_DEFAULTS, ...source }
+  const merged = { ...INK_DEFAULTS, ...source } as ResolvedInkSettings
+  // Числовые настройки нормализуем по PEN_LIMITS (pen.js): битые/старые
+  // значения из профиля не должны давать NaN, отрицательные радиусы или
+  // focal > 2R (при малом R верхняя граница подстраивается).
+  const num = (v: unknown, fallback: number): number => {
+    // null/undefined — «не задано», а не 0 (Number(null) === 0).
+    if (v === null || v === undefined) return fallback
+    const n = Number(v)
+    return Number.isFinite(n) ? n : fallback
+  }
+  merged.penSize = clampNumber(num(merged.penSize, 3), 0.2, 20)
+  merged.eraserSize = clampNumber(num(merged.eraserSize, 30), 1, 200)
+  merged.penAngle = clampNumber(num(merged.penAngle, 0), 0, 180)
+  merged.hardness = clampNumber(num(merged.hardness, 100), 0, 100)
+  merged.focal = clampNumber(num(merged.focal, 0), 0, Math.min(3, merged.penSize))
+  // null/undefined — «не задано» (а не 0: Number(null) === 0).
+  merged.smoothing = merged.smoothing === null || merged.smoothing === undefined
+    ? null
+    : clampNumber(num(merged.smoothing, 30), 0, 100)
+  // pscale — единственная кривая давления. Старые профили с min/max
+  // мигрируем так, чтобы сохранить толщину при полном нажатии:
+  // pscale = R·max(0, max−1); база — R. Нулевое давление станет R (было R·min).
+  let pscale = merged.pscale === null || merged.pscale === undefined
+    ? null
+    : num(merged.pscale, 0.6)
+  if (pscale === null) {
+    const legacyMax = num(source.maxPressureWidth, Number.NaN)
+    pscale = Number.isFinite(legacyMax)
+      ? (merged.penSize / 2) * Math.max(0, legacyMax - 1)
+      : 0.6
+  }
+  merged.pscale = clampNumber(pscale, 0, 3)
+  return merged
 })
 
 const currentMode = ref<'pen' | 'eraser'>('pen')
 const currentPenSize = computed(() => effectiveSettings.value.penSize)
 const currentEraserSize = computed(() => effectiveSettings.value.eraserSize)
 const pressureEnabled = computed(() => effectiveSettings.value.pressureEnabled)
-const minPressureWidth = computed(() => effectiveSettings.value.minPressureWidth)
-const maxPressureWidth = computed(() => effectiveSettings.value.maxPressureWidth)
-const smoothingEnabled = computed(() => effectiveSettings.value.smoothingEnabled)
-const stabilizerStrength = computed(() => effectiveSettings.value.stabilizer)
+const penOnly = computed(() => effectiveSettings.value.penOnly === true)
+const smoothingStrength = computed(() => resolveSmoothing(effectiveSettings.value))
 const penFocal = computed(() => effectiveSettings.value.focal)
 const penAngle = computed(() => effectiveSettings.value.penAngle)
 const tiltEnabled = computed(() => effectiveSettings.value.tiltEnabled)
 const penHardness = computed(() => effectiveSettings.value.hardness)
+
+// ==================== Резолверы настроек письма (эталон pen.js) ====================
+function clampNumber(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v))
+}
+
+/**
+ * Сглаживание траектории 0..100 по эталону capture.js.
+ * Приоритет: явное smoothing → легаси stabilizer → эталонные 30.
+ * Выключенный тумблер smoothingEnabled всегда даёт 0 (сырые координаты).
+ */
+function resolveSmoothing(s: ResolvedInkSettings): number {
+  if (!s.smoothingEnabled) return 0
+  if (s.smoothing !== null && Number.isFinite(s.smoothing)) return clampNumber(s.smoothing, 0, 100)
+  const legacy = Number(s.stabilizer)
+  return Number.isFinite(legacy) && legacy > 0 ? clampNumber(legacy, 0, 100) : 30
+}
+
+/**
+ * Кривая давления по эталону pen.js: радиус = R + pressure * pscale.
+ * Другой модели больше нет: старые min/max мигрируются в pscale в
+ * effectiveSettings (см. выше).
+ */
+function resolvePenCurve(s: ResolvedInkSettings, radius: number): { radiusBase: number, pscale: number } {
+  return { radiusBase: Math.max(0.1, radius), pscale: clampNumber(s.pscale, 0, 3) }
+}
 
 // Цвет штрихов: комментатор пишет цветом из provide('comment-color') (цвет
 // оценки задания), а если провайда нет — пропом commentatorColor (красный).
@@ -304,7 +386,11 @@ interface StrokePoint {
   x: number
   y: number
   pressure: number
-  isPen: boolean
+  /**
+   * Время события, мс от time origin (эталон capture.js: p.t). Сохраняется,
+   * чтобы восстанавливать скорость и паузы письма.
+   */
+  t?: number
   /** Наклон пера по X (градусы, −90..90); 0 — стилус вертикально. */
   tiltX: number
   /** Наклон пера по Y (градусы, −90..90). */
@@ -318,11 +404,13 @@ interface Stroke {
   color: string
   size: number
   eraser: boolean
-  smooth: boolean
   usePressure: boolean
-  minPw: number
-  maxPw: number
-  stabilizer: number
+  /** Базовая полуось пятна при нулевом давлении (эталон pen.R), px. */
+  radiusBase: number
+  /** Добавка полуоси при полном давлении (эталон pen.pscale), px. */
+  pscale: number
+  /** Сглаживание ввода этого штриха, 0..100 (эталон pen.smoothing). */
+  smoothing: number
   /** Вытянутость пятна (2c) штриха, px. */
   focal: number
   /** Угол пятна, градусы. */
@@ -342,18 +430,37 @@ function newStrokeId(): string {
 }
 
 function serializeList(list: Stroke[]): InkStroke[] {
-  return list.map(s => ({
-    id: s.id,
-    startedAt: s.startedAt,
-    color: s.color,
-    size: s.size,
-    eraser: s.eraser,
-    points: s.points.map(p => ({
-      x: round2(p.x),
-      y: round2(p.y),
-      pressure: Math.round(Math.max(0, Math.min(1, p.pressure ?? 0.5)) * 1000) / 1000,
-    })),
-  }))
+  return list.map((s) => {
+    // Время пишем относительно начала штриха: абсолютный performance.now()
+    // между сессиями не сравним, а dt (скорость и паузы письма) сохраняется.
+    // Старые документы без t остаются валидными — поля необязательные.
+    const firstT = s.points.find(p => Number.isFinite(p.t))?.t
+    const points: InkPoint[] = s.points
+      .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map((p) => {
+        const point: InkPoint = {
+          x: round2(p.x),
+          y: round2(p.y),
+          // NaN в JSON превратился бы в null — страхуемся на выходе тоже.
+          pressure: round3(Number.isFinite(p.pressure) ? clampNumber(p.pressure, 0, 1) : 0.5),
+        }
+        if (firstT !== undefined && p.t !== undefined && Number.isFinite(p.t)) {
+          point.t = Math.max(0, Math.round(p.t - firstT))
+        }
+        // Наклон не пишем нулевым — не раздуваем JSON вертикального пера.
+        if (Number.isFinite(p.tiltX) && p.tiltX) point.tiltX = round1(p.tiltX)
+        if (Number.isFinite(p.tiltY) && p.tiltY) point.tiltY = round1(p.tiltY)
+        return point
+      })
+    return {
+      id: s.id,
+      startedAt: s.startedAt,
+      color: s.color,
+      size: s.size,
+      eraser: s.eraser,
+      points,
+    }
+  })
 }
 
 function serializeStrokes(): InkDocument {
@@ -375,39 +482,47 @@ function serializeCommentator(): InkDocument {
   return doc
 }
 
+function round1(v: number): number {
+  return Math.round(v * 10) / 10
+}
+
 function round2(v: number): number {
   return Math.round(v * 100) / 100
 }
 
-function deserializeStroke(input: InkStroke, settings: Required<InkSettings>): Stroke {
-  const rawPoints = input.points ?? []
-  // Из JSON тип пера неизвестен — давление учитываем, только если оно реально меняется
-  const hasPressure = rawPoints.some(q => q.pressure !== 0.5)
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000
+}
 
-  const points = rawPoints
-    .filter(p => Number.isFinite(p?.x) && Number.isFinite(p?.y))
-    .map(p => ({
+function deserializeStroke(input: InkStroke, settings: ResolvedInkSettings): Stroke {
+  const rawPoints = input.points ?? []
+  const points: StrokePoint[] = []
+  for (const p of rawPoints) {
+    // Битые точки (null/NaN из чужого JSON) не должны попадать в модель.
+    if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) continue
+    points.push({
       x: p.x,
       y: p.y,
-      pressure: Number.isFinite(p.pressure) ? p.pressure : 0.5,
-      isPen: hasPressure,
-      // Наклон в JSON не сохраняем — восстанавливаем как вертикальное перо.
-      tiltX: 0,
-      tiltY: 0,
-    }))
+      pressure: Number.isFinite(p.pressure) ? clampNumber(p.pressure, 0, 1) : 0.5,
+      t: Number.isFinite(p.t) ? p.t : undefined,
+      // Наклон теперь хранится (эталон): старые документы дают 0 — вертикальное перо.
+      tiltX: Number.isFinite(p.tiltX) ? p.tiltX! : 0,
+      tiltY: Number.isFinite(p.tiltY) ? p.tiltY! : 0,
+    })
+  }
 
+  const size = input.size > 0 ? input.size : settings.penSize
   return {
     id: input.id || newStrokeId(),
     startedAt: input.startedAt || new Date().toISOString(),
     points,
     color: input.color ?? strokeColor.value,
-    size: input.size > 0 ? input.size : settings.penSize,
+    size,
     eraser: Boolean(input.eraser),
-    smooth: settings.smoothingEnabled,
     usePressure: settings.pressureEnabled,
-    minPw: settings.minPressureWidth,
-    maxPw: settings.maxPressureWidth,
-    stabilizer: 0, // стабилизатор — только для живого ввода
+    ...resolvePenCurve(settings, size / 2),
+    // Сглаживание — только для живого ввода: точки уже сохранены.
+    smoothing: 0,
     focal: settings.focal,
     penAngle: settings.penAngle,
     useTilt: settings.tiltEnabled,
@@ -471,6 +586,11 @@ let dpr = 1
 let drawing = false
 let currentStroke: Stroke | null = null
 let currentPointerId: number | null = null
+// Тип активного указателя: нужен, чтобы отличить ладонь (touch) от пера.
+let currentPointerType: string | null = null
+// Время старта текущего жеста: защита от запоздавшего pointerup предыдущего
+// штриха (iPad/Safari), который иначе завершил бы уже новый штрих.
+let currentGestureStartStamp = 0
 let currentIsErasing = false
 let stabilizerState: { x: number; y: number } | null = null
 
@@ -519,15 +639,15 @@ interface InkStamp {
   rot: number
 }
 
-// Базовая полуось пятна (R). penSize задаёт толщину, давление добавляет масштаб
-// в диапазоне minPw..maxPw (в базовом penSize интерфейса не учитываем наклон).
+// Базовая полуось пятна (R): эталон pen.js — R_base + pressure·pscale.
+// Давление учитывается для любого указателя (эталон): мышь/touch дают 0.5,
+// поэтому после перезагрузки штрих выглядит так же, как при рисовании.
 function baseRadius(stroke: Stroke, pt: StrokePoint): number {
-  const half = stroke.size / 2
-  if (stroke.eraser || !pt.isPen || !stroke.usePressure) return half
-  const p = Math.max(0, Math.min(1, pt.pressure ?? 0.5))
-  const lo = Math.min(stroke.minPw, stroke.maxPw)
-  const hi = Math.max(stroke.minPw, stroke.maxPw)
-  return Math.max(0.1, half * (lo + p * (hi - lo)))
+  if (stroke.eraser) return Math.max(0.1, stroke.size / 2)
+  // Без давления толщина — полная (эталонное R), а не нижняя граница кривой.
+  if (!stroke.usePressure) return Math.max(0.1, stroke.size / 2)
+  const R = stroke.radiusBase + clampNumber(pt.pressure ?? 0.5, 0, 1) * stroke.pscale
+  return Math.max(0.1, R)
 }
 
 function inkPointFor(stroke: Stroke, pt: StrokePoint): InkStamp {
@@ -567,27 +687,70 @@ function setStrokeStyle(stroke: Stroke) {
   }
 }
 
+// Мягкое гало. В эталонном pen.js оно рисовалось прозрачной заливкой с
+// shadowBlur, но canvas-тень строится по альфе источника: у полностью
+// прозрачной заливки (alpha=0) тени нет, поэтому «жёсткость» визуально почти
+// не работала (менялся только размер ядра). Здесь — кэшированный спрайт с
+// радиальным градиентом: настоящий мягкий край и дешевле shadowBlur на каждом
+// штампе. Ключ кэша — цвет + жёсткость, их немного.
+const HALO_SPRITE_SIZE = 128
+const haloSpriteCache = new Map<string, HTMLCanvasElement>()
+
+function haloSoftness(hardness: number): number {
+  return clampNumber((100 - hardness) / 100, 0, 1)
+}
+
+function getHaloSprite(color: string, hardness: number): HTMLCanvasElement | null {
+  const soft = haloSoftness(hardness)
+  if (soft <= 0 || typeof document === 'undefined') return null
+  const key = `${color}|${Math.round(hardness)}`
+  const cached = haloSpriteCache.get(key)
+  if (cached) return cached
+
+  const size = HALO_SPRITE_SIZE
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const g = canvas.getContext('2d')
+  if (!g) return null
+
+  const r = size / 2
+  const grad = g.createRadialGradient(r, r, 0, r, r, r)
+  // До (1 − soft) — плотная часть, дальше плавное затухание к краю.
+  const inner = Math.max(0, 1 - soft)
+  grad.addColorStop(0, hexToRgba(color, 1))
+  grad.addColorStop(inner, hexToRgba(color, 1))
+  grad.addColorStop(1, hexToRgba(color, 0))
+  g.fillStyle = grad
+  g.beginPath()
+  g.arc(r, r, r, 0, Math.PI * 2)
+  g.fill()
+
+  if (haloSpriteCache.size > 32) {
+    const first = haloSpriteCache.keys().next().value
+    if (first !== undefined) haloSpriteCache.delete(first)
+  }
+  haloSpriteCache.set(key, canvas)
+  return canvas
+}
+
 // Один штамп-эллипс: ядро (чёткий край) + мягкое гало при низкой жёсткости.
 function stampEllipse(stroke: Stroke, s: InkStamp) {
   if (!ctx) return
   const rx = Math.max(s.rx, 0.1)
   const ry = Math.max(s.ry, 0.1)
-  const soft = (100 - stroke.hardness) / 100
   ctx.save()
   ctx.translate(s.x, s.y)
   ctx.rotate(s.rot)
-  if (soft > 0 && !stroke.eraser) {
-    // Мягкое гало: прозрачная заливка + тень → размытый край (как в pen.js).
-    ctx.shadowColor = stroke.color
-    ctx.shadowBlur = soft * Math.max(rx, ry)
-    ctx.fillStyle = hexToRgba(stroke.color, 0)
-    ctx.beginPath()
-    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2)
-    ctx.fill()
+  if (!stroke.eraser) {
+    const halo = getHaloSprite(stroke.color, stroke.hardness)
+    if (halo) {
+      ctx.globalAlpha = 1
+      ctx.drawImage(halo, -rx, -ry, rx * 2, ry * 2)
+    }
   }
   // Ядро: при hardness=100 заполняет весь эллипс, при малой — только центр.
   const core = 0.35 + 0.65 * (stroke.hardness / 100)
-  ctx.shadowBlur = 0
   ctx.fillStyle = stroke.eraser ? '#000' : stroke.color
   ctx.beginPath()
   ctx.ellipse(0, 0, rx * core, ry * core, 0, 0, Math.PI * 2)
@@ -642,18 +805,22 @@ function hexToRgba(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
 }
 
-// ==================== Стабилизатор (EMA) ====================
+// ==================== Сглаживание траектории (EMA, эталон capture.js) ====================
+// Фильтр применяется к СОХРАНЁННЫМ точкам: и на холсте, и при перерисовке,
+// и в будущем распознавании — ровно то, что видно. k = 1 − (sm/100)·0.95:
+// 0 — сырые координаты, 100 — максимальная инерция (коэффициент 0.05).
 function applyStabilizer(raw: StrokePoint, strength: number): StrokePoint {
-  if (strength <= 0) return raw
+  const sm = clampNumber(strength, 0, 100)
+  if (sm <= 0) return raw
+  const k = 1 - (sm / 100) * 0.95
   if (!stabilizerState) {
     stabilizerState = { x: raw.x, y: raw.y }
     return raw
   }
-  const alpha = Math.max(0.1, 1 - (strength / 100) * 0.9)
-  const x = stabilizerState.x + (raw.x - stabilizerState.x) * alpha
-  const y = stabilizerState.y + (raw.y - stabilizerState.y) * alpha
-  stabilizerState = { x, y }
-  return { x, y, pressure: raw.pressure, isPen: raw.isPen, tiltX: raw.tiltX, tiltY: raw.tiltY }
+  stabilizerState.x += (raw.x - stabilizerState.x) * k
+  stabilizerState.y += (raw.y - stabilizerState.y) * k
+  // t и наклон берём из события — их фильтр не трогает.
+  return { ...raw, x: stabilizerState.x, y: stabilizerState.y }
 }
 
 // ==================== Автоувеличение высоты по завершении штриха ====================
@@ -678,12 +845,16 @@ function layerBottom(list: Stroke[]): number {
 }
 
 // Рост высоты: доска не смонтирована — растить нечего.
-function growHeightIfNeeded() {
+// stroke — только что завершённый штрих: в горячем пути (pointerup) проверяем
+// лишь его bbox, а не все точки доски (иначе O(N) на каждый штрих). Полный
+// пересчёт слоя — только для редких операций (undo/redo/перемещение).
+function growHeightIfNeeded(stroke?: Stroke) {
   const el = containerRef.value
   if (!el) return
   const height = currentHeight()
   if (height <= 0) return
-  if (height - layerBottom(activeStrokes()) > AUTO_GROW_GAP) return
+  const bottom = stroke ? layerBottom([stroke]) : layerBottom(activeStrokes())
+  if (height - bottom > AUTO_GROW_GAP) return
 
   // Комментатор не сплющивает доску ниже высоты владельца: ниже «пола» не растём.
   const next = Math.max(height + AUTO_GROW_STEP, commentatorFloor())
@@ -794,12 +965,19 @@ const SELECT_EXTRA = 8
 
 function redrawSelection(s: Stroke) {
   if (!ctx) return
-  const saved = { color: s.color, size: s.size }
+  const saved = { color: s.color, size: s.size, radiusBase: s.radiusBase, pscale: s.pscale }
+  // Толщину ведёт size, но радиус пятна теперь хранится отдельно — масштабируем
+  // обе величины, иначе обводка была бы уже самого штриха.
+  const k = (s.size + SELECT_EXTRA) / Math.max(0.1, s.size)
   s.color = SELECT_COLOR
-  s.size = s.size + SELECT_EXTRA
+  s.size += SELECT_EXTRA
+  s.radiusBase *= k
+  s.pscale *= k
   redrawStroke(s)
   s.color = saved.color
   s.size = saved.size
+  s.radiusBase = saved.radiusBase
+  s.pscale = saved.pscale
 }
 
 function redrawMarquee() {
@@ -846,13 +1024,103 @@ function redrawAll() {
 // а остальные «скрытые» штрихи остаются и доступны по redo.
 let pendingRedoId: string | null = null
 
-function emitStrokeUpdate() {
-  syncCounters()
-  emit('stroke-end', [...activeStrokes()])
+// ==================== Отложенная нотификация (сохранение) ====================
+// Сериализация всей доски — O(всех точек). Раньше она выполнялась прямо в
+// pointerup на каждый штрих и блокировала main thread: на планшете/слабых
+// устройствах задерживались первые точки следующего штриха. Теперь штрих
+// сразу попадает в модель и в 'stroke-end' (лёгкое событие), а тяжёлые
+// 'strokeComplete' (и слой комментатора) уходят после паузы. Данные не
+// теряются: перед уходом со страницы/размонтированием есть flush.
+const STROKE_NOTIFY_DELAY = 500
+let strokeNotifyTimer: ReturnType<typeof setTimeout> | null = null
+let strokeNotifyPending = false
+
+function emitStrokeNotifyNow() {
+  strokeNotifyPending = false
   emit('strokeComplete', serializeStrokes())
   // В режиме комментатора слой commentator_strokes меняется только вместе со
   // штрихами комментатора — отдаём его отдельным событием (и в модель).
   if (isCommentator.value) emitCommentatorStrokes()
+}
+
+function scheduleStrokeNotify() {
+  strokeNotifyPending = true
+  if (strokeNotifyTimer) clearTimeout(strokeNotifyTimer)
+  strokeNotifyTimer = setTimeout(() => {
+    strokeNotifyTimer = null
+    if (!strokeNotifyPending) return
+    emitStrokeNotifyNow()
+  }, STROKE_NOTIFY_DELAY)
+}
+
+// Старт нового штриха пера: не даём отложенной сериализации попасть в
+// середину письма. pending не сбрасываем — событие уйдёт после pointerup.
+function cancelStrokeNotify() {
+  if (!strokeNotifyTimer) return
+  clearTimeout(strokeNotifyTimer)
+  strokeNotifyTimer = null
+}
+
+function flushStrokeNotify() {
+  if (strokeNotifyTimer) {
+    clearTimeout(strokeNotifyTimer)
+    strokeNotifyTimer = null
+  }
+  if (!strokeNotifyPending) return
+  emitStrokeNotifyNow()
+}
+
+// ==================== Защита жеста на iPad/планшете ====================
+// На iPad долгое нажатие/рисование может уйти в нативное выделение текста,
+// callout или контекстное меню (Apple Pencil/Scribble). Локального
+// touch-action:none на canvas недостаточно: страница и накладки остаются
+// выделяемыми. Пока идёт штрих, глушим выделение и меню на всём документе,
+// а на корне доски — всегда.
+let gestureShield = false
+
+function preventGestureDefault(e: Event) {
+  e.preventDefault()
+}
+
+function beginGestureShield() {
+  if (gestureShield) return
+  gestureShield = true
+  document.body.style.setProperty('user-select', 'none')
+  document.body.style.setProperty('-webkit-user-select', 'none')
+  document.body.style.setProperty('-webkit-touch-callout', 'none')
+  document.addEventListener('contextmenu', preventGestureDefault, true)
+  document.addEventListener('selectstart', preventGestureDefault, true)
+  document.addEventListener('dragstart', preventGestureDefault, true)
+  document.addEventListener('touchmove', preventGestureDefault, { passive: false })
+}
+
+function endGestureShield() {
+  if (!gestureShield) return
+  gestureShield = false
+  document.body.style.removeProperty('user-select')
+  document.body.style.removeProperty('-webkit-user-select')
+  document.body.style.removeProperty('-webkit-touch-callout')
+  document.removeEventListener('contextmenu', preventGestureDefault, true)
+  document.removeEventListener('selectstart', preventGestureDefault, true)
+  document.removeEventListener('dragstart', preventGestureDefault, true)
+  document.removeEventListener('touchmove', preventGestureDefault)
+}
+
+// Уход со страницы/в фон: успеваем отдать документ подписчику (тихое
+// сохранение стартует до выгрузки; IndexedDB обычно успевает записать).
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    flushStrokeNotify()
+    if (!drawing) endGestureShield()
+  }
+}
+
+function emitStrokeUpdate() {
+  syncCounters()
+  // Лёгкое событие — сразу: подписчики (undo/redo-кнопки, OCR-превью) видят
+  // новый штрих без ожидания сериализации.
+  emit('stroke-end', [...activeStrokes()])
+  scheduleStrokeNotify()
 }
 
 // Слой комментатора изменился: обновляем модель и шлём событие сохранения.
@@ -940,16 +1208,24 @@ function getCoordinates(e: PointerEvent) {
   return { x: e.clientX - rect.left, y: e.clientY - rect.top }
 }
 
-function pointerToPoint(e: PointerEvent): StrokePoint {
+// null — событие с невалидными координатами. Chromium на Android подмешивает
+// в getCoalescedEvents() события с NaN: без фильтра NaN размазывается
+// сглаживанием по всему штриху и уходит в JSON как null (эталон capture.js).
+function pointerToPoint(e: PointerEvent): StrokePoint | null {
   const { x, y } = getCoordinates(e)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  // timeStamp — время самого события (DOMHighResTimeStamp); сохраняем его
+  // в точку для последующего анализа скорости/пауз.
+  const stamp = Number(e.timeStamp)
+  const pressure = Number(e.pressure)
   return {
     x,
     y,
     // Для мыши/touch pressure обычно 0 или 0.5 — подставляем середину диапазона.
-    pressure: e.pressure > 0 ? e.pressure : 0.5,
-    isPen: e.pointerType === 'pen',
-    tiltX: e.tiltX || 0,
-    tiltY: e.tiltY || 0,
+    pressure: Number.isFinite(pressure) && pressure > 0 ? pressure : 0.5,
+    t: Number.isFinite(stamp) && stamp > 0 ? stamp : performance.now(),
+    tiltX: Number.isFinite(Number(e.tiltX)) ? Number(e.tiltX) : 0,
+    tiltY: Number.isFinite(Number(e.tiltY)) ? Number(e.tiltY) : 0,
   }
 }
 
@@ -981,8 +1257,9 @@ function onMoveModePointerDown(e: PointerEvent) {
   if (e.button !== 0) return
   e.preventDefault()
 
-  setInteraction(true)
   const { x, y } = getCoordinates(e)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
+  setInteraction(true)
   const target = strokeAtPoint(x, y)
 
   // По пустому месту — начинаем новую рамку: прежнее выделение ей и заменится.
@@ -991,7 +1268,9 @@ function onMoveModePointerDown(e: PointerEvent) {
     redrawAll()
     moveGesture = { kind: 'marquee', pointerId: e.pointerId, startX: x, startY: y }
     marquee.value = { left: x, top: y, width: 0, height: 0 }
-    canvasRef.value.setPointerCapture(e.pointerId)
+    try {
+      canvasRef.value.setPointerCapture(e.pointerId)
+    } catch { /* ignore */ }
     return
   }
 
@@ -1002,12 +1281,15 @@ function onMoveModePointerDown(e: PointerEvent) {
     redrawAll()
   }
   moveGesture = { kind: 'drag', pointerId: e.pointerId, startX: x, startY: y }
-  canvasRef.value.setPointerCapture(e.pointerId)
+  try {
+    canvasRef.value.setPointerCapture(e.pointerId)
+  } catch { /* ignore */ }
 }
 
 function onMoveModePointerMove(e: PointerEvent) {
   if (!canvasRef.value || !ctx) return
   const { x, y } = getCoordinates(e)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return
   cursorPos.value = { x, y }
   setInteraction(true)
 
@@ -1082,37 +1364,62 @@ function onPointerDown(e: PointerEvent) {
   if ((e.target as HTMLElement).closest('.wb-resize-handle')) return
   if (moveMode.value) return onMoveModePointerDown(e)
   if (!canvasRef.value || !ctx) return
+  // Эталон penOnly: ладонь (touch) и мышь не пишут. Отказ — до preventDefault,
+  // чтобы не ломать прокрутку/жесты страницы.
+  if (penOnly.value && e.pointerType !== 'pen') return
   e.preventDefault()
+
+  // Координаты с NaN отбрасываем до старта штриха (см. pointerToPoint).
+  const pt = pointerToPoint(e)
+  if (!pt) return
+
+  if (currentPointerId !== null) {
+    // iPad/Safari: быстрый следующий штрих может прийти раньше, чем мы
+    // обработали pointerup предыдущего (или pointerup потерян). Не игнорируем
+    // его: перо имеет приоритет. Если предыдущий штрих — тоже перо, считаем
+    // его завершённым; если это была ладонь/палец — отменяем её.
+    if (e.pointerType === 'pen') {
+      if (currentPointerType === 'pen') finishStalePenStroke()
+      else abortPalmStroke()
+    }
+  }
+  if (currentPointerId !== null) return
 
   setInteraction(true) // ★ Пользователь начал взаимодействие
 
-  if (currentPointerId !== null) return
-
+  beginGestureShield()
   currentPointerId = e.pointerId
-  canvasRef.value.setPointerCapture(e.pointerId)
+  currentPointerType = e.pointerType
+  currentGestureStartStamp = e.timeStamp > 0 ? e.timeStamp : performance.now()
+  try {
+    // Как в эталоне: указатель мог быть уже отпущен — рисуем без захвата.
+    canvasRef.value.setPointerCapture(e.pointerId)
+  } catch { /* ignore */ }
   drawing = true
   currentIsErasing = currentMode.value === 'eraser' || e.ctrlKey || e.metaKey
 
   // Ластик-удаление: вместо маски стираем целиком всё, чего коснулись.
   if (currentIsErasing && ERASER_MODE === 'strokes') {
-    eraseStrokesAt(pointerToPoint(e), currentEraserSize.value / 2)
+    eraseStrokesAt(pt, currentEraserSize.value / 2)
     erasingStrokes = true
     return
   }
 
-  const pt = pointerToPoint(e)
+  // Новый штрих пера: откладываем сохранение до его завершения (см. scheduler),
+  // чтобы сериализация не попала в середину письма.
+  cancelStrokeNotify()
+  const settings = effectiveSettings.value
+  const size = currentIsErasing ? currentEraserSize.value : currentPenSize.value
   currentStroke = {
     id: newStrokeId(),
     startedAt: new Date().toISOString(),
     points: [pt],
     color: strokeColor.value,
-    size: currentIsErasing ? currentEraserSize.value : currentPenSize.value,
+    size,
     eraser: currentIsErasing,
-    smooth: smoothingEnabled.value,
     usePressure: pressureEnabled.value,
-    minPw: minPressureWidth.value,
-    maxPw: maxPressureWidth.value,
-    stabilizer: stabilizerStrength.value,
+    ...resolvePenCurve(settings, size / 2),
+    smoothing: smoothingStrength.value,
     focal: penFocal.value,
     penAngle: penAngle.value,
     useTilt: tiltEnabled.value,
@@ -1132,14 +1439,25 @@ function onPointerMove(e: PointerEvent) {
   if (isReadonly.value) return
   if (!canvasRef.value) return
   if (moveMode.value) return onMoveModePointerMove(e)
+
+  // В режиме пера наведение не требует layout-чтений и курсора ластика:
+  // не трогаем getBoundingClientRect на каждый hover. Событие interaction
+  // сохраняем (как и раньше — вход/движение указателя над доской).
+  if (!drawing && currentMode.value !== 'eraser' && !isCtrlPressed.value && !e.ctrlKey && !e.metaKey) {
+    if (showEraserCursor.value) showEraserCursor.value = false
+    setInteraction(true)
+    return
+  }
+
   const { x, y } = getCoordinates(e)
-  cursorPos.value = { x, y }
+  if (Number.isFinite(x) && Number.isFinite(y)) cursorPos.value = { x, y }
 
   // Если перо двигается — значит взаимодействие продолжается
   setInteraction(true)
 
-  showEraserCursor.value = currentMode.value === 'eraser'
-    || isCtrlPressed.value || e.ctrlKey || e.metaKey
+  // В режиме «только перо» мышь/палец не рисуют — не показываем им круг ластика.
+  showEraserCursor.value = (!penOnly.value || e.pointerType === 'pen')
+    && (currentMode.value === 'eraser' || isCtrlPressed.value || e.ctrlKey || e.metaKey)
 
   // Ластик-удаление: за один жест стираем всё, что прошли.
   if (erasingStrokes) {
@@ -1149,7 +1467,10 @@ function onPointerMove(e: PointerEvent) {
     // штрихов между отдельными событиями.
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null
     const events = coalesced && coalesced.length > 0 ? coalesced : [e]
-    for (const ev of events) eraseStrokesAt(pointerToPoint(ev), currentEraserSize.value / 2)
+    for (const ev of events) {
+      const pt = pointerToPoint(ev)
+      if (pt) eraseStrokesAt(pt, currentEraserSize.value / 2)
+    }
     return
   }
 
@@ -1163,14 +1484,103 @@ function onPointerMove(e: PointerEvent) {
   const pts = currentStroke.points
   for (const ev of events) {
     const raw = pointerToPoint(ev)
-    const pt = applyStabilizer(raw, currentStroke.stabilizer)
+    if (!raw) continue
     const last = pts[pts.length - 1]!
+    const pt = applyStabilizer(raw, currentStroke.smoothing)
     const dx = pt.x - last.x
     const dy = pt.y - last.y
+    // Неподвижное перо не штампует одну точку десятки раз (на 120–240 Гц
+    // иначе копится тёмное пятно). Отдельный dt-фильтр не нужен: одинаковые
+    // события и так отсекаются этим порогом, а лишние сэмплы короткого
+    // быстрого штриха терять нельзя.
     if (dx * dx + dy * dy < 0.01) continue
     pts.push(pt)
     drawCurrentSegment()
   }
+}
+
+// Завершающая точка из pointerup. Браузер может не прислать pointermove до
+// фактической точки отрыва — тогда быстрый короткий штрих (тире, знак
+// равенства, маленький кружок) обрывается на последнем move. Координаты
+// берём сырые (чтобы дойти до конца), давление/наклон — с последней точки,
+// чтобы не было скачка толщины.
+function appendFinalPoint(e: PointerEvent) {
+  if (!ctx || !currentStroke || erasingStrokes) return
+  const raw = pointerToPoint(e)
+  if (!raw) return
+  const pts = currentStroke.points
+  const last = pts[pts.length - 1]
+  if (!last) return
+  const dx = raw.x - last.x
+  const dy = raw.y - last.y
+  if (dx * dx + dy * dy < 0.01) return
+  pts.push({
+    ...raw,
+    pressure: last.pressure,
+    tiltX: last.tiltX,
+    tiltY: last.tiltY,
+  })
+  drawCurrentSegment()
+}
+
+// Сброс состояния жеста без сохранения/событий (используется при перехвате
+// пера и в аварийных завершениях).
+function resetPointerGesture() {
+  const id = currentPointerId
+  currentPointerId = null
+  currentPointerType = null
+  currentGestureStartStamp = 0
+  if (canvasRef.value && id !== null) {
+    try {
+      canvasRef.value.releasePointerCapture(id)
+    } catch { /* ignore */ }
+  }
+  drawing = false
+  currentIsErasing = false
+  currentStroke = null
+  lastInk = null
+  paintedIdx = 0
+  stabilizerState = null
+  if (ctx) ctx.globalCompositeOperation = 'source-over'
+}
+
+// Новый перёд пришёл, пока предыдущий штрих ещё «висит» (потерян pointerup
+// или Safari задержал его). Завершаем предыдущий штрих и продолжаем новый —
+// иначе второй быстрый штрих игнорируется, а браузер трактует его как
+// double-tap (выделение, фокус, контекстное меню).
+function finishStalePenStroke() {
+  if (erasingStrokes) {
+    finishEraseGesture()
+    resetPointerGesture()
+    endGestureShield()
+    return
+  }
+  const finished = currentStroke
+  finishStroke()
+  if (finished) {
+    activeStrokes().push(finished)
+    dropRedoStack()
+    pendingRedoId = null
+    emitStrokeUpdate()
+  }
+  resetPointerGesture()
+  growHeightIfNeeded(finished ?? undefined)
+  endGestureShield()
+}
+
+// Перо коснулось холста, пока рисовала ладонь/палец: перо приоритетнее,
+// ладонный штрих/стирание отменяем без сохранения.
+function abortPalmStroke() {
+  if (erasingStrokes) {
+    const removed = erasedBatch
+    erasedBatch = []
+    erasingStrokes = false
+    const list = activeStrokes()
+    for (let i = removed.length - 1; i >= 0; i--) list.push(removed[i]!)
+  }
+  resetPointerGesture()
+  redrawAll()
+  endGestureShield()
 }
 
 function onPointerUp(e: PointerEvent) {
@@ -1178,19 +1588,25 @@ function onPointerUp(e: PointerEvent) {
   if (moveMode.value) return onMoveModePointerUp(e)
   if (!canvasRef.value || !ctx) return
   if (e.pointerId !== currentPointerId) return
+  // Запоздавший up от предыдущего касания не должен закрыть новый штрих.
+  if (e.timeStamp > 0 && currentGestureStartStamp > 0 && e.timeStamp < currentGestureStartStamp) return
 
   if (erasingStrokes) {
     finishEraseGesture()
     drawing = false
     currentIsErasing = false
     currentPointerId = null
+    currentPointerType = null
     try {
       canvasRef.value.releasePointerCapture(e.pointerId)
     } catch { /* ignore */ }
+    endGestureShield()
     setInteraction(false)
     return
   }
 
+  // Последняя точка до отрыва — иначе короткие быстрые штрихи обрываются.
+  appendFinalPoint(e)
   const finished = currentStroke
   finishStroke()
 
@@ -1204,6 +1620,7 @@ function onPointerUp(e: PointerEvent) {
   drawing = false
   currentIsErasing = false
   currentPointerId = null
+  currentPointerType = null
   currentStroke = null
   lastInk = null
   paintedIdx = 0
@@ -1211,30 +1628,35 @@ function onPointerUp(e: PointerEvent) {
   ctx.globalCompositeOperation = 'source-over'
 
   // Штрих завершён — только теперь доска подрастает под его bbox (и шлёт 'resize').
-  growHeightIfNeeded()
+  growHeightIfNeeded(finished ?? undefined)
 
   try {
     canvasRef.value.releasePointerCapture(e.pointerId)
   } catch { /* ignore */ }
+  endGestureShield()
 }
 
 function onPointerCancel(e: PointerEvent) {
   if (isReadonly.value) return
   if (moveMode.value) return onMoveModePointerUp(e)
   if (e.pointerId !== currentPointerId) return
+  if (e.timeStamp > 0 && currentGestureStartStamp > 0 && e.timeStamp < currentGestureStartStamp) return
 
   if (erasingStrokes) {
     finishEraseGesture()
     drawing = false
     currentIsErasing = false
     currentPointerId = null
+    currentPointerType = null
+    endGestureShield()
     setInteraction(false)
     return
   }
 
+  const finished = currentStroke
   finishStroke()
-  if (currentStroke) {
-    activeStrokes().push(currentStroke)
+  if (finished) {
+    activeStrokes().push(finished)
     dropRedoStack()
     pendingRedoId = null
     emitStrokeUpdate()
@@ -1243,6 +1665,7 @@ function onPointerCancel(e: PointerEvent) {
   drawing = false
   currentIsErasing = false
   currentPointerId = null
+  currentPointerType = null
   currentStroke = null
   lastInk = null
   paintedIdx = 0
@@ -1250,10 +1673,29 @@ function onPointerCancel(e: PointerEvent) {
   if (ctx) ctx.globalCompositeOperation = 'source-over'
 
   // Штрих завершён (жест отменён) — доска подрастает под его bbox.
-  growHeightIfNeeded()
+  growHeightIfNeeded(finished ?? undefined)
 
   // Отмена жеста — считаем, что взаимодействие прекращено
+  endGestureShield()
   setInteraction(false)
+}
+
+// Safari/iPadOS может забрать захват под long-press/выделение/контекстное
+// меню. Без этого штрих остаётся «активным», а следующий pointerdown
+// игнорируется — ровно таймаут между штрихами из репорта.
+function onLostPointerCapture(e: PointerEvent) {
+  if (e.pointerId !== currentPointerId) return
+  // Захват мог быть снят ещё у предыдущего касания — не отменяем новый штрих.
+  if (e.timeStamp > 0 && currentGestureStartStamp > 0 && e.timeStamp < currentGestureStartStamp) return
+  onPointerCancel(e)
+}
+
+// Страховка на весь window: pointerup мог уйти не на canvas (потерян захват,
+// жест забрал Safari). Тогда завершаем штрих здесь, а не залипаем.
+function onWindowPointerEnd(e: PointerEvent) {
+  if (e.pointerId !== currentPointerId) return
+  if (e.type === 'pointercancel') onPointerCancel(e)
+  else onPointerUp(e)
 }
 
 function onPointerEnter(e: PointerEvent) {
@@ -1490,9 +1932,11 @@ function getImage(): string {
   octx.fillRect(0, 0, w, h)
 
   // Штрихи из модели. redrawStroke рисует через модульный ctx — подменяем его на
-  // контекст out-холста (без трансформа dpr, координаты = координаты буфера).
+  // контекст out-холста. Точки хранятся в CSS px, буфер — в device px: без
+  // dpr-трансформа на HiDPI картинка была бы уменьшена и сдвинута в левый верх.
   const savedCtx = ctx
   ctx = octx
+  octx.setTransform(dpr > 0 ? dpr : 1, 0, 0, dpr > 0 ? dpr : 1, 0, 0)
   for (const s of strokes) redrawStroke(s)
   // Штрихи комментатора лежат поверх чужих.
   for (const s of commentatorLayer) redrawStroke(s)
@@ -1642,15 +2086,28 @@ onMounted(() => {
 
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('pagehide', flushStrokeNotify)
+  // Страховка от потерянного pointerup/pointercancel на iPad/Safari.
+  window.addEventListener('pointerup', onWindowPointerEnd, true)
+  window.addEventListener('pointercancel', onWindowPointerEnd, true)
 })
 
 onBeforeUnmount(() => {
+  // Сначала отдаём отложенное сохранение (пока штрихи ещё в модели).
+  flushStrokeNotify()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pagehide', flushStrokeNotify)
   if (resizeObserver && containerRef.value) {
     resizeObserver.unobserve(containerRef.value)
   }
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('pointerup', onWindowPointerEnd, true)
+  window.removeEventListener('pointercancel', onWindowPointerEnd, true)
+  endGestureShield()
   currentPointerId = null
+  currentPointerType = null
   currentStroke = null
   lastInk = null
   paintedIdx = 0
@@ -1946,7 +2403,7 @@ function stopAnswerDrag(e?: PointerEvent) {
   }
   // Полосу отпустили — это жест пользователя: тихое сохранение ответов
   // (подписчик 'strokeComplete', как после штриха).
-  if (answerSize.value !== answerStartSize) emit('strokeComplete', serializeStrokes())
+  if (answerSize.value !== answerStartSize) scheduleStrokeNotify()
 }
 
 // ==================== «Поля тетради» (розовая полоса справа) ====================
@@ -1995,8 +2452,8 @@ function stopMarginDrag(e?: PointerEvent) {
   setInteraction(false)
   emit('marginSizeChange', marginSize.value)
   // Полосу отпустили — это жест пользователя: тихое сохранение ответов
-  // (подписчик 'strokeComplete', как после штриха).
-  emit('strokeComplete', serializeStrokes())
+  // (подписчик 'strokeComplete', как после штриха; сериализация отложена).
+  scheduleStrokeNotify()
 }
 
 // Сужение доски (ресайз контейнера, поворот экрана) может сделать текущий
@@ -2078,6 +2535,8 @@ defineExpose({
     redrawAll()
     syncCounters()
     emit('stroke-end', [])
+    // Очистка — тоже изменение ответа: сохраняем пустую доску после паузы.
+    scheduleStrokeNotify()
   },
   // В режиме только чтения история не меняется: доска отражает чужую работу.
   undo: () => (isReadonly.value ? false : doUndo()),
@@ -2115,6 +2574,11 @@ defineExpose({
     class="relative w-full h-full overflow-hidden select-none bg-default"
     :class="{ 'wb-resizing': resizing, 'wb-answer-dragging': answerDragging, 'wb-readonly': isReadonly }"
     style="touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none;"
+    @contextmenu.prevent
+    @selectstart.prevent
+    @dragstart.prevent
+    @touchmove.prevent
+    @dblclick.prevent
   >
     <div class="absolute inset-0 pointer-events-none transition-opacity duration-200" :style="bgStyle"></div>
 
@@ -2128,7 +2592,8 @@ defineExpose({
       @pointercancel="onPointerCancel"
       @pointerleave="onPointerLeave"
       @pointerenter="onPointerEnter"
-      @dblclick="onCanvasDblClick"
+      @lostpointercapture="onLostPointerCapture"
+      @dblclick.prevent="onCanvasDblClick"
     ></canvas>
 
     <!-- Undo / redo -->
