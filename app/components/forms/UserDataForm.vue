@@ -43,6 +43,9 @@ const { hasRole } = useAuth()
 // Глобальный стор профиля
 const { userData, saveUserData } = useProfile()
 
+// Подпись текущей сборки фронта: версия из version.json и дата в ISO 8601.
+const buildInfo = useFrontendBuild()
+
 // Загрузка стран
 const { data: countryOptions } = await useAsyncData('countries-list', () => countries())
 
@@ -434,7 +437,7 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
 
               <UFormField
                 label="Сглаживание"
-                help="Сила фильтра дрожания: 0 — без сглаживания, 100 — максимум"
+                help="Сила фильтра дрожания: 0 — без сглаживания, 100 — максимум; для мыши отключается автоматически"
               >
                 <USlider
                   v-model="state.settings.ink.smoothing"
@@ -485,11 +488,11 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
             </div>
 
             <div class="min-h-[100px] border border-default rounded-lg p-4 bg-elevated/30">
-              <InkRecognizer
+<!--              <InkRecognizer
                 ref="inkRef"
                 :mode="'auto'"
                 :debounce-ms="600"
-              />
+              />-->
             </div>
 
 
@@ -507,5 +510,13 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
 
     <FormsDeviceAccessToggle v-if="hasRole('admin')" />
     <FormsPushNotificationsToggle />
+
+    <!-- Текущая сборка фронта: версия из version.json и дата сборки (ISO 8601). -->
+    <p
+      v-if="buildInfo.version"
+      class="text-[10px] leading-tight text-muted text-center font-mono break-all"
+    >
+      сборка: {{ buildInfo.version }} · {{ buildInfo.createdAt ?? '—' }}
+    </p>
   </div>
 </template>

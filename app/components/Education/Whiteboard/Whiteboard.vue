@@ -273,6 +273,15 @@ const currentPenSize = computed(() => effectiveSettings.value.penSize)
 const currentEraserSize = computed(() => effectiveSettings.value.eraserSize)
 const pressureEnabled = computed(() => effectiveSettings.value.pressureEnabled)
 const penOnly = computed(() => effectiveSettings.value.penOnly === true)
+
+// Firefox/GeckoView на Android может отдать стилус как touch или mouse;
+// нестандартный mozInputSource при этом всё ещё говорит «перо» (2) или
+// «ластик» (3). Используем его как fallback, иначе penOnly блокирует перо.
+function isPenInput(e: PointerEvent): boolean {
+  if (e.pointerType === 'pen') return true
+  const source = (e as PointerEvent & { mozInputSource?: number }).mozInputSource
+  return source === 2 || source === 3
+}
 const smoothingStrength = computed(() => resolveSmoothing(effectiveSettings.value))
 const penFocal = computed(() => effectiveSettings.value.focal)
 const penAngle = computed(() => effectiveSettings.value.penAngle)
@@ -330,7 +339,10 @@ watch(commenterColor, (color) => {
     currentStroke.color = color
     changed = true
   }
-  if (changed) redrawAll()
+  if (changed) {
+    bumpInkRevision()
+    redrawAll()
+  }
 })
 
 const currentBg = computed(() => effectiveSettings.value.bg)
@@ -463,20 +475,66 @@ function serializeList(list: Stroke[]): InkStroke[] {
   })
 }
 
+// ==================== Кэш сериализации ====================
+// Сериализация точек — самая дорогая часть save. Кэшируем список штрихов до
+// следующего изменения состава/точек/цвета; неизменённые доски отдают готовый
+// список, а не пересобирают все точки. Ревизия инкрементируется в местах
+// мутаций (см. bumpInkRevision).
+let inkRevision = 0
+
+// Вызывать при любом изменении owner/commentator слоя: add/remove,
+// move/erase, undo/redo, смена цвета, load/sync. Иначе кэш отдаст старый JSON.
+function bumpInkRevision() {
+  inkRevision += 1
+}
+
+// Кэшируем именно список точек: answer_size/высота меняются часто и не должны
+// заставлять пересобирать все точки доски. Ревизия — только для состава/точек.
+// count/lastId — дешёвая страховка от пропущенного bumpInkRevision:
+// add/remove меняют длину, а перестановка — последний id.
+type SerializedListCache = { revision: number, count: number, lastId: string, list: InkStroke[] }
+
+let ownerListCache: SerializedListCache | null = null
+let commentatorListCache: SerializedListCache | null = null
+
+function isListCacheValid(cache: SerializedListCache | null, list: Stroke[]): cache is SerializedListCache {
+  return !!cache
+    && cache.revision === inkRevision
+    && cache.count === list.length
+    && cache.lastId === (list[list.length - 1]?.id ?? '')
+}
+
 function serializeStrokes(): InkDocument {
+  if (!isListCacheValid(ownerListCache, strokes)) {
+    ownerListCache = {
+      revision: inkRevision,
+      count: strokes.length,
+      lastId: strokes[strokes.length - 1]?.id ?? '',
+      list: serializeList(strokes),
+    }
+  }
   return {
     version: 1,
     ...(props.answerZone ? { answer_size: answerSize.value } : {}),
-    strokes: serializeList(strokes),
+    strokes: ownerListCache.list,
   }
 }
 
 // Документ слоя комментатора: штрихи комментатора и реальные размеры доски
 // на момент сохранения (их же ставим комментатору как «пол» высоты).
+// Высота/ширина добавляются на каждом вызове, список штрихов — из кэша.
 function serializeCommentator(): InkDocument {
-  const doc: InkDocument = { version: 1, strokes: serializeList(commentatorLayer) }
+  if (!isListCacheValid(commentatorListCache, commentatorLayer)) {
+    commentatorListCache = {
+      revision: inkRevision,
+      count: commentatorLayer.length,
+      lastId: commentatorLayer[commentatorLayer.length - 1]?.id ?? '',
+      list: serializeList(commentatorLayer),
+    }
+  }
   const height = currentHeight()
   const width = currentWidth()
+  const doc: InkDocument = { version: 1, strokes: commentatorListCache.list }
   if (height > 0) doc.whiteboard_height = height
   if (width > 0) doc.whiteboard_width = width
   return doc
@@ -593,6 +651,15 @@ let currentPointerType: string | null = null
 let currentGestureStartStamp = 0
 let currentIsErasing = false
 let stabilizerState: { x: number; y: number } | null = null
+// Последний обработанный сырой сэмпл: pointerrawupdate и pointermove могут
+// принести одно и то же событие. Без дедупликации EMA применилась бы дважды
+// и добавила лишнюю точку.
+let lastSampleStamp = 0
+let lastSampleX = 0
+let lastSampleY = 0
+let lastEraseStamp = 0
+let lastEraseX = 0
+let lastEraseY = 0
 
 const cursorPos = ref({ x: -100, y: -100 })
 const showEraserCursor = ref(false)
@@ -809,6 +876,11 @@ function hexToRgba(hex: string, a: number): string {
 // Фильтр применяется к СОХРАНЁННЫМ точкам: и на холсте, и при перерисовке,
 // и в будущем распознавании — ровно то, что видно. k = 1 − (sm/100)·0.95:
 // 0 — сырые координаты, 100 — максимальная инерция (коэффициент 0.05).
+// MAX_SMOOTH_LAG ограничивает отставание в пикселях: при 60 Гц EMA на быстром
+// движении может отставать на 3–4 px («кисель»), на 120–240 Гц — меньше 1 px.
+// Потолок оставляет iPad без изменений, но убирает резиновый хвост на Android.
+const MAX_SMOOTH_LAG = 2.5
+
 function applyStabilizer(raw: StrokePoint, strength: number): StrokePoint {
   const sm = clampNumber(strength, 0, 100)
   if (sm <= 0) return raw
@@ -819,6 +891,18 @@ function applyStabilizer(raw: StrokePoint, strength: number): StrokePoint {
   }
   stabilizerState.x += (raw.x - stabilizerState.x) * k
   stabilizerState.y += (raw.y - stabilizerState.y) * k
+
+  // Ограничение отставания: двигаем сглаженную точку к сырой, пока расстояние
+  // больше потолка. Фильтр остаётся, но перестаёт «резинить» на низкой частоте.
+  const lagX = raw.x - stabilizerState.x
+  const lagY = raw.y - stabilizerState.y
+  const lag = Math.hypot(lagX, lagY)
+  if (lag > MAX_SMOOTH_LAG) {
+    const pull = (lag - MAX_SMOOTH_LAG) / lag
+    stabilizerState.x += lagX * pull
+    stabilizerState.y += lagY * pull
+  }
+
   // t и наклон берём из события — их фильтр не трогает.
   return { ...raw, x: stabilizerState.x, y: stabilizerState.y }
 }
@@ -1116,10 +1200,12 @@ function onVisibilityChange() {
 }
 
 function emitStrokeUpdate() {
+  bumpInkRevision()
   syncCounters()
   // Лёгкое событие — сразу: подписчики (undo/redo-кнопки, OCR-превью) видят
-  // новый штрих без ожидания сериализации.
-  emit('stroke-end', [...activeStrokes()])
+  // новый штрих без ожидания сериализации. Отдаём живой массив слоя (readonly
+  // по договорённости), а не копию всех штрихов на каждый штрих.
+  emit('stroke-end', activeStrokes())
   scheduleStrokeNotify()
 }
 
@@ -1172,7 +1258,9 @@ function doRedo() {
 // ==================== Инициализация / resize ====================
 function initCanvas() {
   if (!canvasRef.value) return
-  ctx = canvasRef.value.getContext('2d', { alpha: true })
+  // desynchronized — низколатентный canvas в Chromium/Android; Safari
+  // опцию игнорирует, iPad не меняется.
+  ctx = canvasRef.value.getContext('2d', { alpha: true, desynchronized: true })
   if (ctx) {
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
@@ -1202,17 +1290,24 @@ function handleResize() {
   redrawAll()
 }
 
-function getCoordinates(e: PointerEvent) {
-  if (!canvasRef.value) return { x: 0, y: 0 }
-  const rect = canvasRef.value.getBoundingClientRect()
-  return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+// rect можно передать заранее: на pointermove мы берём его один раз на кадр
+// и используем для всех coalesced-сэмплов, а не читаем layout на каждый.
+function getCoordinates(e: PointerEvent, rect?: DOMRect) {
+  const r = rect ?? canvasRef.value?.getBoundingClientRect()
+  if (!r) return { x: 0, y: 0 }
+  return { x: e.clientX - r.left, y: e.clientY - r.top }
+}
+
+function getPointerEvents(e: PointerEvent): PointerEvent[] {
+  const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null
+  return coalesced && coalesced.length > 0 ? coalesced : [e]
 }
 
 // null — событие с невалидными координатами. Chromium на Android подмешивает
 // в getCoalescedEvents() события с NaN: без фильтра NaN размазывается
 // сглаживанием по всему штриху и уходит в JSON как null (эталон capture.js).
-function pointerToPoint(e: PointerEvent): StrokePoint | null {
-  const { x, y } = getCoordinates(e)
+function pointerToPoint(e: PointerEvent, rect?: DOMRect): StrokePoint | null {
+  const { x, y } = getCoordinates(e, rect)
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null
   // timeStamp — время самого события (DOMHighResTimeStamp); сохраняем его
   // в точку для последующего анализа скорости/пауз.
@@ -1365,8 +1460,10 @@ function onPointerDown(e: PointerEvent) {
   if (moveMode.value) return onMoveModePointerDown(e)
   if (!canvasRef.value || !ctx) return
   // Эталон penOnly: ладонь (touch) и мышь не пишут. Отказ — до preventDefault,
-  // чтобы не ломать прокрутку/жесты страницы.
-  if (penOnly.value && e.pointerType !== 'pen') return
+  // чтобы не ломать прокрутку/жесты страницы. isPenInput учитывает Firefox,
+  // который может прислать стилус как touch/mouse (см. mozInputSource).
+  const penInput = isPenInput(e)
+  if (penOnly.value && !penInput) return
   e.preventDefault()
 
   // Координаты с NaN отбрасываем до старта штриха (см. pointerToPoint).
@@ -1378,7 +1475,7 @@ function onPointerDown(e: PointerEvent) {
     // обработали pointerup предыдущего (или pointerup потерян). Не игнорируем
     // его: перо имеет приоритет. Если предыдущий штрих — тоже перо, считаем
     // его завершённым; если это была ладонь/палец — отменяем её.
-    if (e.pointerType === 'pen') {
+    if (penInput) {
       if (currentPointerType === 'pen') finishStalePenStroke()
       else abortPalmStroke()
     }
@@ -1389,7 +1486,9 @@ function onPointerDown(e: PointerEvent) {
 
   beginGestureShield()
   currentPointerId = e.pointerId
-  currentPointerType = e.pointerType
+  // Для Firefox-пера, пришедшего как touch/mouse, нормализуем тип в 'pen':
+  // от этого зависит приоритет пера над ладонью.
+  currentPointerType = penInput ? 'pen' : e.pointerType
   currentGestureStartStamp = e.timeStamp > 0 ? e.timeStamp : performance.now()
   try {
     // Как в эталоне: указатель мог быть уже отпущен — рисуем без захвата.
@@ -1419,13 +1518,22 @@ function onPointerDown(e: PointerEvent) {
     eraser: currentIsErasing,
     usePressure: pressureEnabled.value,
     ...resolvePenCurve(settings, size / 2),
-    smoothing: smoothingStrength.value,
+    // Мышь не дрожит, поэтому EMA ей только добавляет лаг («кисель»).
+    // Для пера/пальца оставляем пользовательское сглаживание. Firefox-перо,
+    // пришедшее как mouse, сглаживаем как перо.
+    smoothing: penInput ? smoothingStrength.value : (e.pointerType === 'mouse' ? 0 : smoothingStrength.value),
     focal: penFocal.value,
     penAngle: penAngle.value,
     useTilt: tiltEnabled.value,
     hardness: penHardness.value,
   }
   stabilizerState = { x: pt.x, y: pt.y }
+  lastSampleStamp = 0
+  lastSampleX = 0
+  lastSampleY = 0
+  lastEraseStamp = 0
+  lastEraseX = 0
+  lastEraseY = 0
 
   // Начальное «пятно» и сброс инкрементального состояния.
   lastInk = null
@@ -1449,14 +1557,16 @@ function onPointerMove(e: PointerEvent) {
     return
   }
 
-  const { x, y } = getCoordinates(e)
+  // Один rect на весь кадр: все coalesced-сэмплы используют его же.
+  const rect = canvasRef.value.getBoundingClientRect()
+  const { x, y } = getCoordinates(e, rect)
   if (Number.isFinite(x) && Number.isFinite(y)) cursorPos.value = { x, y }
 
   // Если перо двигается — значит взаимодействие продолжается
   setInteraction(true)
 
   // В режиме «только перо» мышь/палец не рисуют — не показываем им круг ластика.
-  showEraserCursor.value = (!penOnly.value || e.pointerType === 'pen')
+  showEraserCursor.value = (!penOnly.value || isPenInput(e))
     && (currentMode.value === 'eraser' || isCtrlPressed.value || e.ctrlKey || e.metaKey)
 
   // Ластик-удаление: за один жест стираем всё, что прошли.
@@ -1465,26 +1575,30 @@ function onPointerMove(e: PointerEvent) {
     e.preventDefault()
     // Стираем по всей траектории кадра, иначе быстрый жест проскакивает мимо
     // штрихов между отдельными событиями.
-    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null
-    const events = coalesced && coalesced.length > 0 ? coalesced : [e]
-    for (const ev of events) {
-      const pt = pointerToPoint(ev)
-      if (pt) eraseStrokesAt(pt, currentEraserSize.value / 2)
-    }
+    eraseSamples(getPointerEvents(e), rect)
     return
   }
 
   if (!drawing || !ctx || !currentStroke) return
   if (e.pointerId !== currentPointerId) return
   e.preventDefault()
+  addPenSamples(getPointerEvents(e), rect)
+}
 
-  const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null
-  const events = coalesced && coalesced.length > 0 ? coalesced : [e]
-
+// Добавление точек в текущий штрих: общая часть для pointermove и
+// pointerrawupdate (Chrome/Android может отдавать raw-события чаще кадра).
+function addPenSamples(events: PointerEvent[], rect: DOMRect) {
+  if (!ctx || !currentStroke) return
   const pts = currentStroke.points
   for (const ev of events) {
-    const raw = pointerToPoint(ev)
+    const raw = pointerToPoint(ev, rect)
     if (!raw) continue
+    // Один и тот же сэмпл из pointerrawupdate и pointermove — пропускаем.
+    const stamp = raw.t ?? 0
+    if (stamp === lastSampleStamp && raw.x === lastSampleX && raw.y === lastSampleY) continue
+    lastSampleStamp = stamp
+    lastSampleX = raw.x
+    lastSampleY = raw.y
     const last = pts[pts.length - 1]!
     const pt = applyStabilizer(raw, currentStroke.smoothing)
     const dx = pt.x - last.x
@@ -1497,6 +1611,40 @@ function onPointerMove(e: PointerEvent) {
     pts.push(pt)
     drawCurrentSegment()
   }
+}
+
+function eraseSamples(events: PointerEvent[], rect: DOMRect) {
+  for (const ev of events) {
+    const pt = pointerToPoint(ev, rect)
+    if (!pt) continue
+    // rawupdate и pointermove могут дать один и тот же сэмпл — не сканируем
+    // все штрихи дважды.
+    const stamp = pt.t ?? 0
+    if (stamp === lastEraseStamp && pt.x === lastEraseX && pt.y === lastEraseY) continue
+    lastEraseStamp = stamp
+    lastEraseX = pt.x
+    lastEraseY = pt.y
+    eraseStrokesAt(pt, currentEraserSize.value / 2)
+  }
+}
+
+// Chrome/Android: pointerrawupdate приходит чаще pointermove и не привязан к
+// кадру. Обрабатываем его теми же addPenSamples/eraseSamples; точные дубли с
+// pointermove отсекаются по timeStamp+координатам (lastSample/lastErase).
+// Safari этого события не шлёт — iPad работает как раньше.
+function onPointerRawUpdate(e: PointerEvent) {
+  if (isReadonly.value || moveMode.value || !canvasRef.value || !ctx) return
+  if (e.pointerId !== currentPointerId) return
+  if (!drawing && !erasingStrokes) return
+  // Запоздавший raw-сэмпл прошлого касания не должен попасть в новый штрих.
+  if (e.timeStamp > 0 && currentGestureStartStamp > 0 && e.timeStamp < currentGestureStartStamp) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const events = getPointerEvents(e)
+  if (erasingStrokes) {
+    eraseSamples(events, rect)
+    return
+  }
+  addPenSamples(events, rect)
 }
 
 // Завершающая точка из pointerup. Браузер может не прислать pointermove до
@@ -1541,6 +1689,12 @@ function resetPointerGesture() {
   lastInk = null
   paintedIdx = 0
   stabilizerState = null
+  lastSampleStamp = 0
+  lastSampleX = 0
+  lastSampleY = 0
+  lastEraseStamp = 0
+  lastEraseX = 0
+  lastEraseY = 0
   if (ctx) ctx.globalCompositeOperation = 'source-over'
 }
 
@@ -1577,6 +1731,7 @@ function abortPalmStroke() {
     erasingStrokes = false
     const list = activeStrokes()
     for (let i = removed.length - 1; i >= 0; i--) list.push(removed[i]!)
+    bumpInkRevision()
   }
   resetPointerGesture()
   redrawAll()
@@ -2004,9 +2159,10 @@ function syncExternalStrokes() {
   lastInk = null
   paintedIdx = 0
   stabilizerState = null
+  bumpInkRevision()
   redrawAll()
   syncCounters()
-  emit('stroke-end', [...strokes])
+  emit('stroke-end', strokes)
   ensureStrokesFit()
 }
 
@@ -2023,6 +2179,7 @@ function replaceCommentatorLayer(input: InkDocument | InkStroke[]) {
   // Слой комментатора мог сохранить свою высоту доски (serializeCommentator).
   loadedCommentatorHeight = documentHeightOf(input)
   commentatorRedoStack.length = 0
+  bumpInkRevision()
   redrawAll()
   syncCounters()
   // Слой перезаписан программно (загрузка из реестра) — подписчикам изменений
@@ -2084,6 +2241,10 @@ onMounted(() => {
     resizeObserver.observe(containerRef.value)
   }
 
+  // Chrome/Android: дополнительный поток сэмплов между кадрами. Safari
+  // событие просто не присылает.
+  canvasRef.value?.addEventListener('pointerrawupdate', onPointerRawUpdate as EventListener)
+
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -2101,6 +2262,7 @@ onBeforeUnmount(() => {
   if (resizeObserver && containerRef.value) {
     resizeObserver.unobserve(containerRef.value)
   }
+  canvasRef.value?.removeEventListener('pointerrawupdate', onPointerRawUpdate as EventListener)
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
   window.removeEventListener('pointerup', onWindowPointerEnd, true)
@@ -2154,6 +2316,7 @@ function moveAnswerStrokes(dy: number) {
     if (!answerStrokeIds.has(s.id)) continue
     for (const p of s.points) p.y += dy
   }
+  bumpInkRevision()
 }
 
 // ==================== Ластик-удаление штрихов целиком ====================
@@ -2196,7 +2359,10 @@ function eraseStrokesAt(pt: StrokePoint, radius: number) {
     }
     changed = true
   }
-  if (changed) redrawAll()
+  if (changed) {
+    bumpInkRevision()
+    redrawAll()
+  }
   return changed
 }
 
@@ -2313,6 +2479,7 @@ function moveSelectedStrokes(dx: number, dy: number) {
       p.y += dy
     }
   }
+  bumpInkRevision()
 }
 
 // ==================== Линия «Зона ответа» ====================
@@ -2472,7 +2639,8 @@ defineExpose({
    */
   getStrokes: (asArray = false): InkDocument | InkStroke[] => {
     const doc = serializeStrokes()
-    return asArray ? doc.strokes : doc
+    // asArray отдаём копию массива: кэш не должен зависеть от внешних мутаций.
+    return asArray ? doc.strokes.slice() : doc
   },
   /** Загрузить штрихи (JSON-документ или массив) — заменяет текущее содержимое. */
   loadStrokes: (input: InkDocument | InkStroke[]) => {
@@ -2495,9 +2663,10 @@ defineExpose({
     lastInk = null
     paintedIdx = 0
     stabilizerState = null
+    bumpInkRevision()
     redrawAll()
     syncCounters()
-    emit('stroke-end', [...strokes])
+    emit('stroke-end', strokes)
     // Загруженный документ задаёт высоту доски (в т.ч. при «тихой» загрузке
     // из реестра, когда пропсы не менялись и watch не сработает). Высота из
     // документа (loadedOwnerHeight) применяется сразу и ещё раз на nextTick —
@@ -2512,7 +2681,7 @@ defineExpose({
   /** Штрихи комментатора (commentator_strokes) в JSON-документе. */
   getCommentatorStrokes: (asArray = false): InkDocument | InkStroke[] => {
     const doc = serializeCommentator()
-    return asArray ? doc.strokes : doc
+    return asArray ? doc.strokes.slice() : doc
   },
   /** Загрузить слой штрихов комментатора — не трогает owner-слой (strokes). */
   loadCommentatorStrokes: (input: InkDocument | InkStroke[]) => replaceCommentatorLayer(input),
@@ -2532,9 +2701,10 @@ defineExpose({
     lastInk = null
     paintedIdx = 0
     stabilizerState = null
+    bumpInkRevision()
     redrawAll()
     syncCounters()
-    emit('stroke-end', [])
+    emit('stroke-end', strokes)
     // Очистка — тоже изменение ответа: сохраняем пустую доску после паузы.
     scheduleStrokeNotify()
   },

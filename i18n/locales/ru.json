@@ -27,10 +27,11 @@
     "code": {
       "title": "Вход по коду",
       "description": "Введите email, чтобы получить код.",
+      "recent": "Последние аккаунты",
+      "login_as": "Войти как",
       "request": "Запросить",
       "label": "Код из письма",
       "placeholder": "123456",
-      "submit": "Войти по коду",
       "change_email": "Изменить email",
       "invalid": "Неверный или истекший код.",
       "sent": {

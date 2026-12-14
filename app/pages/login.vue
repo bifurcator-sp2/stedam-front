@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import * as z from 'zod'
 import type { FormSubmitEvent } from '@nuxt/ui'
+import type { AuthUser } from '~/composables/useAuth'
+import type { KnownAccount } from '~/composables/useKnownAccounts'
 
 const { t } = useI18n();
 const toast = useToast()
@@ -11,7 +13,8 @@ const client = useSanctumClient()
 // Используем ваш композабл (он уже знает про apiBase: '/api')
 const api = useApi()
 const { getDeviceId } = useDeviceFingerprint()
-const { login, isAuthenticated, user, refreshIdentity } = useSanctumAuth()
+const { login, isAuthenticated, user, refreshIdentity } = useSanctumAuth<AuthUser>()
+const { accounts: knownAccounts, remember: rememberAccount } = useKnownAccounts()
 
 definePageMeta({
   layout: 'auth',
@@ -76,6 +79,7 @@ async function onSubmitPassword(payload: FormSubmitEvent<z.output<typeof schema>
       password: payload.data.password,
       remember: payload.data.remember ?? false,
     })
+    rememberAccount({ email: payload.data.email, name: user.value?.name })
     toast.add({ title: t('login.success.title'), color: 'success' })
 
     const target = (route.query.redirect as string) || '/'
@@ -94,14 +98,40 @@ async function onSubmitPassword(payload: FormSubmitEvent<z.output<typeof schema>
 }
 
 // --- 3. Логика для входа по КОДУ ---
+const CODE_LENGTH = 6
 const codeEmail = ref('')
 const codeValue = ref('')
 const isCodeSent = ref(false)
 const isSendingCode = ref(false)
 const isLoggingIn = ref(false)
+const codeInput = ref<{ inputRef?: HTMLInputElement } | null>(null)
+const sendingAccountEmail = ref('')
+
+// Имя для шага с кодом: если аккаунт знаком по прошлым входам — показываем его.
+const activeAccountName = computed(() => {
+  const email = codeEmail.value.trim().toLowerCase()
+  return knownAccounts.value.find(item => item.email === email)?.name ?? ''
+})
+
+// Оставляем в поле только цифры и не больше 6 символов.
+function normalizeCode(value: string) {
+  return value.replace(/\D/g, '').slice(0, CODE_LENGTH)
+}
+
+// Автосабмит: как только в поле оказался полный 6-значный код.
+watch(codeValue, (value) => {
+  const normalized = normalizeCode(value)
+  if (normalized !== value) {
+    codeValue.value = normalized
+    return
+  }
+  if (normalized.length === CODE_LENGTH && !isLoggingIn.value) {
+    void submitCode()
+  }
+})
 
 async function requestCode() {
-  if (!codeEmail.value) return
+  if (!codeEmail.value || isSendingCode.value) return
   isSendingCode.value = true
   try {
     await api.post('/auth/request-code', { email: codeEmail.value })
@@ -111,6 +141,9 @@ async function requestCode() {
       description: t('login.code.sent.description'),
       color: 'success'
     })
+    // Переключаемся на шаг с кодом и сразу ставим туда фокус.
+    await nextTick()
+    codeInput.value?.inputRef?.focus()
   } catch (e: any) {
     // Ошибка обрабатывается в useApi
   } finally {
@@ -118,8 +151,24 @@ async function requestCode() {
   }
 }
 
+// Клик по сохранённому аккаунту: сразу отправляем код и открываем шаг с вводом.
+async function requestCodeFor(account: KnownAccount) {
+  if (isSendingCode.value || isLoggingIn.value) return
+
+  codeEmail.value = account.email
+  codeValue.value = ''
+  isCodeSent.value = false
+  sendingAccountEmail.value = account.email
+
+  try {
+    await requestCode()
+  } finally {
+    sendingAccountEmail.value = ''
+  }
+}
+
 async function submitCode() {
-  if (!codeValue.value) return
+  if (codeValue.value.length !== CODE_LENGTH || isLoggingIn.value) return
   isLoggingIn.value = true
   try {
     await client(`${config.public.apiBase}/auth/login-with-code`, {
@@ -128,6 +177,7 @@ async function submitCode() {
     })
 
     await refreshIdentity()
+    rememberAccount({ email: codeEmail.value, name: user.value?.name })
     toast.add({ title: t('login.success.title'), color: 'success' })
 
     const target = (route.query.redirect as string) || '/'
@@ -142,9 +192,15 @@ async function submitCode() {
       description: e?.data?.message || t('login.code.invalid'),
       color: 'error'
     })
+    // Код не подошёл — очищаем поле, чтобы можно было ввести его заново.
+    codeValue.value = ''
   } finally {
     isLoggingIn.value = false
   }
+
+  // При успехе navigateTo уводит со страницы, а при ошибке возвращаем фокус в поле.
+  await nextTick()
+  codeInput.value?.inputRef?.focus()
 }
 </script>
 
@@ -196,50 +252,109 @@ async function submitCode() {
     </template>
 
     <div class="space-y-4">
-      <!-- Шаг 1: Ввод Email -->
-      <UFormField :label="t('login.email')" name="email">
-        <div class="flex gap-2">
-          <UInput
-            v-model="codeEmail"
-            type="email"
-            :placeholder="t('login.emailPlaceholder')"
-            class="w-full"
-            :disabled="isCodeSent"
-          />
-          <UButton
-            v-if="!isCodeSent"
-            :loading="isSendingCode"
-            :disabled="!codeEmail"
-            @click="requestCode"
-          >
-            {{ t('login.code.request') }}
-          </UButton>
+      <!-- Шаг 1: выбор запомненного аккаунта или ввод другого email -->
+      <template v-if="!isCodeSent">
+        <div
+          v-if="knownAccounts.length"
+          class="space-y-3"
+        >
+          <p class="text-xs font-medium uppercase tracking-wide text-muted">
+            {{ t('login.code.recent') }}
+          </p>
+          <div class="space-y-2">
+            <button
+              v-for="account in knownAccounts"
+              :key="account.email"
+              type="button"
+              class="flex w-full items-center gap-3 rounded-lg border border-default px-3 py-2 text-left transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-60"
+              :disabled="isSendingCode"
+              @click="requestCodeFor(account)"
+            >
+              <UAvatar
+                :alt="account.name"
+                size="sm"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium">{{ account.name }}</span>
+                <span class="block truncate text-xs text-muted">{{ maskEmail(account.email) }}</span>
+              </span>
+              <UIcon
+                :name="sendingAccountEmail === account.email ? 'i-lucide-loader-2' : 'i-lucide-chevron-right'"
+                class="h-4 w-4 shrink-0 text-muted"
+                :class="{ 'animate-spin': sendingAccountEmail === account.email }"
+              />
+            </button>
+          </div>
+          <USeparator :label="t('login.or')" />
         </div>
-      </UFormField>
 
-      <!-- Шаг 2: Ввод кода -->
-      <template v-if="isCodeSent">
-        <UFormField :label="t('login.code.label')" name="code">
+        <UFormField
+          :label="t('login.email')"
+          name="email"
+        >
+          <div class="flex gap-2">
+            <UInput
+              v-model="codeEmail"
+              type="email"
+              :placeholder="t('login.emailPlaceholder')"
+              class="w-full"
+              @keyup.enter="requestCode"
+            />
+            <UButton
+              :loading="isSendingCode"
+              :disabled="!codeEmail"
+              @click="requestCode"
+            >
+              {{ t('login.code.request') }}
+            </UButton>
+          </div>
+        </UFormField>
+      </template>
+
+      <!-- Шаг 2: Ввод кода. Email — надпись, кнопки отправки нет: код уходит сам. -->
+      <template v-else>
+        <UFormField
+          :label="t('login.code.login_as')"
+          name="email"
+        >
+          <div class="space-y-0.5">
+            <p
+              v-if="activeAccountName"
+              class="text-sm font-medium break-all"
+            >
+              {{ activeAccountName }}
+            </p>
+            <p
+              class="text-sm break-all"
+              :class="activeAccountName ? 'text-muted' : 'font-medium'"
+            >
+              {{ maskEmail(codeEmail) }}
+            </p>
+          </div>
+        </UFormField>
+
+        <UFormField
+          :label="t('login.code.label')"
+          name="code"
+        >
           <UInput
+            ref="codeInput"
             v-model="codeValue"
             :placeholder="t('login.code.placeholder')"
             class="w-full text-center tracking-widest text-lg"
-            maxlength="6"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            :maxlength="CODE_LENGTH"
+            :loading="isLoggingIn"
+            :disabled="isLoggingIn"
           />
         </UFormField>
-        <UButton
-          block
-          :loading="isLoggingIn"
-          :disabled="codeValue.length < 6"
-          @click="submitCode"
-        >
-          {{ t('login.code.submit') }}
-        </UButton>
 
         <UButton
           variant="ghost"
           color="neutral"
           block
+          :disabled="isLoggingIn"
           @click="isCodeSent = false; codeValue = ''"
         >
           {{ t('login.code.change_email') }}

@@ -27,10 +27,11 @@
     "code": {
       "title": "Login by code",
       "description": "Enter your email to receive a code.",
+      "recent": "Recent accounts",
+      "login_as": "Continue as",
       "request": "Request",
       "label": "Code from email",
       "placeholder": "123456",
-      "submit": "Login by code",
       "change_email": "Change email",
       "invalid": "Invalid or expired code.",
       "sent": {
