@@ -2,7 +2,7 @@
 import * as z from 'zod'
 import type { FormSubmitEvent } from '@nuxt/ui'
 import type { AuthUser } from '~/composables/useAuth'
-import type { KnownAccount } from '~/composables/useKnownAccounts'
+import type { FaceAccount } from '~/composables/useFaceProfiles'
 
 const { t } = useI18n();
 const toast = useToast()
@@ -15,6 +15,9 @@ const api = useApi()
 const { getDeviceId } = useDeviceFingerprint()
 const { login, isAuthenticated, user, refreshIdentity } = useSanctumAuth<AuthUser>()
 const { accounts: knownAccounts, remember: rememberAccount } = useKnownAccounts()
+const faceLogin = useFaceLogin()
+
+onBeforeUnmount(() => faceLogin.reset())
 
 definePageMeta({
   layout: 'auth',
@@ -106,12 +109,41 @@ const isSendingCode = ref(false)
 const isLoggingIn = ref(false)
 const codeInput = ref<{ inputRef?: HTMLInputElement } | null>(null)
 const sendingAccountEmail = ref('')
+const faceMatches = ref<FaceAccount[]>([])
+const faceMatchesEl = ref<HTMLElement | null>(null)
+const selectedAccount = ref<FaceAccount | null>(null)
 
-// Имя для шага с кодом: если аккаунт знаком по прошлым входам — показываем его.
+const faceMatchEmails = computed(() => new Set(faceMatches.value.map(account => account.email)))
+const defaultFaceAccountEmail = computed(() => faceMatches.value[0]?.email ?? '')
+const remainingAccounts = computed(() =>
+  knownAccounts.value.filter(account => !faceMatchEmails.value.has(account.email))
+)
+
+// Имя для шага с кодом: если аккаунт знаком по прошлым входам или его узнали по лицу.
 const activeAccountName = computed(() => {
   const email = codeEmail.value.trim().toLowerCase()
-  return knownAccounts.value.find(item => item.email === email)?.name ?? ''
+  return (
+    knownAccounts.value.find(item => item.email === email)?.name
+    ?? faceMatches.value.find(item => item.email === email)?.name
+    ?? (selectedAccount.value?.email === email ? selectedAccount.value.name : '')
+  )
 })
+
+function onFaceMatched(accounts: FaceAccount[]) {
+  faceMatches.value = accounts
+  if (!accounts.length) return
+
+  nextTick(() => faceMatchesEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+
+  if (isSendingCode.value || isLoggingIn.value || isCodeSent.value) return
+
+  // Один аккаунт — сразу отправляем код. Если аккаунтов несколько, остаёмся
+  // на выборе: самый свежий подсвечен и получает фокус.
+  if (accounts.length === 1) {
+    const [account] = accounts
+    if (account) void requestCodeFor(account)
+  }
+}
 
 // Оставляем в поле только цифры и не больше 6 символов.
 function normalizeCode(value: string) {
@@ -152,9 +184,10 @@ async function requestCode() {
 }
 
 // Клик по сохранённому аккаунту: сразу отправляем код и открываем шаг с вводом.
-async function requestCodeFor(account: KnownAccount) {
+async function requestCodeFor(account: FaceAccount) {
   if (isSendingCode.value || isLoggingIn.value) return
 
+  selectedAccount.value = account
   codeEmail.value = account.email
   codeValue.value = ''
   isCodeSent.value = false
@@ -178,6 +211,11 @@ async function submitCode() {
 
     await refreshIdentity()
     rememberAccount({ email: codeEmail.value, name: user.value?.name })
+    try {
+      await faceLogin.linkAfterLogin({ email: codeEmail.value, name: user.value?.name })
+    } catch {
+      // Не блокируем вход, если не удалось сохранить лицо.
+    }
     toast.add({ title: t('login.success.title'), color: 'success' })
 
     const target = (route.query.redirect as string) || '/'
@@ -207,7 +245,7 @@ async function submitCode() {
 <template>
   <!-- Пока проверяем устройство, показываем лоадер -->
   <div v-if="checkingDevice" class="flex justify-center p-10">
-    <UIcon name="i-lucide-loader-2" class="w-8 h-8 animate-spin text-primary" />
+    <UIcon name="i-lucide-loader-circle" class="w-8 h-8 animate-spin text-primary" />
   </div>
 
   <!-- ЕСЛИ УСТРОЙСТВО РАЗРЕШЕНО (Обычный вход по паролю) -->
@@ -252,41 +290,70 @@ async function submitCode() {
     </template>
 
     <div class="space-y-4">
-      <!-- Шаг 1: выбор запомненного аккаунта или ввод другого email -->
+      <!-- Шаг 1: запомненный аккаунт, вход по лицу или ввод другого email -->
       <template v-if="!isCodeSent">
         <div
-          v-if="knownAccounts.length"
+          v-if="faceMatches.length"
+          ref="faceMatchesEl"
+          class="space-y-3"
+        >
+          <p class="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-success">
+            <UIcon
+              name="i-lucide-circle-check"
+              class="h-4 w-4"
+            />
+            {{ t('login.face.matched') }}
+          </p>
+          <p
+            v-if="faceMatches.length > 1"
+            class="text-xs text-muted"
+          >
+            {{ t('login.face.multiple_hint') }}
+          </p>
+          <div class="space-y-2">
+            <AuthAccountRow
+              v-for="account in faceMatches"
+              :key="account.email"
+              :account="account"
+              :loading="sendingAccountEmail === account.email"
+              :disabled="isSendingCode"
+              :highlighted="faceMatches.length > 1 && account.email === defaultFaceAccountEmail"
+              :autofocus="faceMatches.length > 1 && account.email === defaultFaceAccountEmail"
+              @click="requestCodeFor(account)"
+            />
+          </div>
+        </div>
+
+        <div
+          v-if="remainingAccounts.length"
           class="space-y-3"
         >
           <p class="text-xs font-medium uppercase tracking-wide text-muted">
             {{ t('login.code.recent') }}
           </p>
           <div class="space-y-2">
-            <button
-              v-for="account in knownAccounts"
+            <AuthAccountRow
+              v-for="account in remainingAccounts"
               :key="account.email"
-              type="button"
-              class="flex w-full items-center gap-3 rounded-lg border border-default px-3 py-2 text-left transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-60"
+              :account="account"
+              :loading="sendingAccountEmail === account.email"
               :disabled="isSendingCode"
               @click="requestCodeFor(account)"
-            >
-              <UAvatar
-                :alt="account.name"
-                size="sm"
-              />
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-medium">{{ account.name }}</span>
-                <span class="block truncate text-xs text-muted">{{ maskEmail(account.email) }}</span>
-              </span>
-              <UIcon
-                :name="sendingAccountEmail === account.email ? 'i-lucide-loader-2' : 'i-lucide-chevron-right'"
-                class="h-4 w-4 shrink-0 text-muted"
-                :class="{ 'animate-spin': sendingAccountEmail === account.email }"
-              />
-            </button>
+            />
           </div>
-          <USeparator :label="t('login.or')" />
         </div>
+
+        <USeparator
+          v-if="faceMatches.length || remainingAccounts.length"
+          :label="t('login.or')"
+        />
+
+        <AuthFaceLoginButton
+          :disabled="isSendingCode || isLoggingIn"
+          @matched="onFaceMatched"
+        />
+
+        <USeparator :label="t('login.or')" />
 
         <UFormField
           :label="t('login.email')"

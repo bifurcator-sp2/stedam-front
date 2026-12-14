@@ -26,7 +26,7 @@
     },
     "code": {
       "title": "Login by code",
-      "description": "Enter your email to receive a code.",
+      "description": "Choose an account, sign in by face, or enter another email.",
       "recent": "Recent accounts",
       "login_as": "Continue as",
       "request": "Request",
@@ -38,6 +38,20 @@
         "title": "Code sent",
         "description": "Check your email."
       }
+    },
+    "face": {
+      "cta": "Sign in by face",
+      "loading": "Loading recognition…",
+      "scanning": "Looking at the camera…",
+      "cancel_hint": "Tap the preview to cancel",
+      "matched": "Is this you?",
+      "recognized": "Face recognized",
+      "recognized_hint": "Choose an account from the list or tap to scan again.",
+      "multiple_hint": "Choose an account. The most recent one is selected by default.",
+      "not_found": "Face not recognized. Choose an account from the list or enter your email.",
+      "will_remember": "Your face will be remembered on this device after you sign in.",
+      "error": "Could not start the camera or load the model. Try again.",
+      "privacy": "Video is processed in your browser and never leaves the device."
     },
     "validation": {
       "email": "Invalid email",
