@@ -117,10 +117,9 @@ const currentDomain = ref<LearnDomain | null>(null)
 
 const WEEKDAY_ORDER: WeekdayCode[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
 
+// Месячная и годовая периодичность пока скрыты в выборе.
 const PERIOD_OPTIONS: Array<{ label: string, value: DomainPeriodicityPeriod }> = [
-  { label: 'Неделя', value: 'week' },
-  { label: 'Месяц', value: 'month' },
-  { label: 'Год', value: 'year' }
+  { label: 'Неделя', value: 'week' }
 ]
 
 const mainForm = reactive({

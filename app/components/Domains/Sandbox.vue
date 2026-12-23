@@ -19,10 +19,14 @@ import type {
   SlotExplanationResponse
 } from '~/types/sandbox'
 
+interface GridDay extends SandboxDay {
+  placeholder?: boolean
+}
+
 interface GridWeek {
   key: string
   label: string
-  days: SandboxDay[]
+  days: GridDay[]
 }
 
 type ScheduleView = 'grid' | 'gantt'
@@ -104,9 +108,9 @@ const selectedDomainId = ref<number | null>(null)
 const workspace = reactive<SandboxWorkspace>(createSandboxDefaultWorkspace('UTC'))
 
 const rightPanelKind = ref<'domain' | 'plan' | null>(null)
+const rightPanelOpen = ref(false)
 const selectedPlanKey = ref<string | null>(null)
 const addPlanOpen = ref(false)
-const panelsRef = ref<InstanceType<typeof ConstructPanels> | null>(null)
 
 const previewResult = ref<SandboxPreviewResponse | null>(null)
 const previewLoading = ref(false)
@@ -180,7 +184,7 @@ const selectedPlan = computed<SandboxPlanDraft | null>(() => {
 })
 
 const rightPanelVisible = computed(() => {
-  return rightPanelKind.value !== null && selectedDomain.value !== null
+  return rightPanelOpen.value && selectedDomain.value !== null
 })
 
 const rightPanelTitle = computed(() => {
@@ -190,7 +194,7 @@ const rightPanelTitle = computed(() => {
 })
 
 const mainTitle = computed(() => {
-  if (rightPanelKind.value === 'plan' && selectedPlan.value?.title.trim()) {
+  if (rightPanelOpen.value && rightPanelKind.value === 'plan' && selectedPlan.value?.title.trim()) {
     return selectedPlan.value.title
   }
   return 'Режим песочницы'
@@ -288,6 +292,21 @@ const displayedExplanationEntries = computed<SlotExplanationEntry[]>(() => {
   return entries
 })
 
+function hasEntryExplanation(entry: SlotExplanationEntry): boolean {
+  const summary = entry.explanation.summary.trim()
+  const hasSteps = entry.explanation.steps.some(step => step.trim().length > 0)
+  return summary.length > 0 || hasSteps
+}
+
+function hasAlgorithmTrace(entry: SlotExplanationEntry): boolean {
+  const algorithm = entry.explanation.algorithm
+  return Boolean(algorithm && typeof algorithm === 'object' && Object.keys(algorithm).length > 0)
+}
+
+const explainedEntries = computed(() => {
+  return displayedExplanationEntries.value.filter(hasEntryExplanation)
+})
+
 const explanationDescription = computed<string>(() => {
   const slot = explanationResult.value?.slot
   if (slot) {
@@ -302,23 +321,34 @@ const explanationDescription = computed<string>(() => {
 
 const weeks = computed<GridWeek[]>(() => {
   const days = previewResult.value?.days ?? []
-  const groups = new Map<string, SandboxDay[]>()
+  const byDate = new Map<string, SandboxDay>()
+  const weekStarts = new Set<string>()
 
   for (const day of days) {
-    const start = sandboxWeekStart(day.date)
-    const list = groups.get(start)
-    if (list) list.push(day)
-    else groups.set(start, [day])
+    byDate.set(day.date, day)
+    weekStarts.add(sandboxWeekStart(day.date))
   }
 
-  return Array.from(groups.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([start, groupDays]) => {
+  return Array.from(weekStarts)
+    .sort((a, b) => a.localeCompare(b))
+    .map((start) => {
       const end = addDaysToSandboxLocalDate(start, 6)
+      const weekDays: GridDay[] = []
+
+      for (let offset = 0; offset < 7; offset += 1) {
+        const date = addDaysToSandboxLocalDate(start, offset)
+        const day = byDate.get(date)
+        if (day) {
+          weekDays.push(day)
+        } else {
+          weekDays.push({ date, slots: [], placeholder: true })
+        }
+      }
+
       return {
         key: start,
         label: `${formatSandboxLocalDate(start)} — ${formatSandboxLocalDate(end)}`,
-        days: groupDays
+        days: weekDays
       }
     })
 })
@@ -1560,17 +1590,30 @@ function onDomainClick(domain: LearnDomain): void {
   }
   selectedPlanKey.value = null
   rightPanelKind.value = 'domain'
+  rightPanelOpen.value = true
   queryWarning.value = null
 }
 
 function onPlanClick(plan: SandboxPlanDraft): void {
   selectedPlanKey.value = plan.key
   rightPanelKind.value = 'plan'
+  rightPanelOpen.value = true
+}
+
+function onEntryClick(entry: SandboxSlotEntry, event: MouseEvent): void {
+  if (entry.kind !== 'sandbox') return
+
+  const plan = workspacePlanByKey.value[entry.plan_key]
+  if (!plan) return
+
+  event.stopPropagation()
+  selectedPlanKey.value = plan.key
+  rightPanelKind.value = 'plan'
+  rightPanelOpen.value = true
 }
 
 function closeRightPanel(): void {
-  rightPanelKind.value = null
-  selectedPlanKey.value = null
+  rightPanelOpen.value = false
 }
 
 function openAddPlan(): void {
@@ -1588,6 +1631,7 @@ function onPlanSaved(draft: SandboxPlanDraft): void {
   workspace.colorCursor = Math.max(workspace.colorCursor, draft.colorIndex + 1)
   if (isExisting && selectedPlanKey.value === draft.key) {
     rightPanelKind.value = 'plan'
+    rightPanelOpen.value = true
   }
   persistWorkspace()
   schedulePreview(0)
@@ -1611,6 +1655,7 @@ function removePlan(key: string): void {
   if (selectedPlanKey.value === key) {
     selectedPlanKey.value = null
     rightPanelKind.value = null
+    rightPanelOpen.value = false
   }
   persistWorkspace()
   schedulePreview(0)
@@ -1640,6 +1685,7 @@ function clearScenario(): void {
   workspace.colorCursor = 0
   selectedPlanKey.value = null
   rightPanelKind.value = null
+  rightPanelOpen.value = false
   schedulePreview(0)
 }
 
@@ -1678,14 +1724,7 @@ const PANEL_OVERLAY_SELECTOR = [
 ].join(', ')
 
 function isInsideRightPanel(target: Element): boolean {
-  const root = panelsRef.value?.$el
-  if (!(root instanceof HTMLElement)) return false
-
-  const asides = root.querySelectorAll('aside')
-  if (asides.length < 2) return false
-
-  const rightPanel = asides[asides.length - 1]
-  return Boolean(rightPanel && rightPanel.contains(target))
+  return Boolean(target.closest('[data-panel="right"]'))
 }
 
 let pointerDownInPanelContext = false
@@ -1706,15 +1745,13 @@ function onDocumentPointerDown(event: PointerEvent): void {
 }
 
 function onPanelOutsideClick(event: MouseEvent): void {
-  const fromPanelContext = pointerDownInPanelContext
-  pointerDownInPanelContext = false
-
   if (!rightPanelVisible.value) return
 
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (fromPanelContext || isPanelContextTarget(target)) return
+  if (event.detail > 0 && pointerDownInPanelContext) return
+  if (isPanelContextTarget(target)) return
 
   closeRightPanel()
 }
@@ -1738,6 +1775,7 @@ watch(
     selectedDomainId.value = null
     selectedPlanKey.value = null
     rightPanelKind.value = null
+    rightPanelOpen.value = false
     void loadDomains()
   }
 )
@@ -1762,7 +1800,6 @@ onBeforeUnmount(() => {
 
 <template>
   <ConstructPanels
-    ref="panelsRef"
     data-domains-panels
     left-title="Домены"
     :main-title="mainTitle"
@@ -2281,26 +2318,36 @@ onBeforeUnmount(() => {
                       <div
                         v-for="day in week.days"
                         :key="day.date"
-                        class="min-w-0 rounded-lg border border-default p-2"
+                        class="min-w-0 rounded-lg border p-2"
+                        :class="day.placeholder
+                          ? 'border-dashed border-default bg-elevated/20'
+                          : 'border-default'"
                       >
-                        <div class="mb-2">
-                          <div class="text-xs font-semibold text-highlighted">
-                            {{ formatSandboxLocalDate(day.date) }}
+                        <template v-if="day.placeholder">
+                          <div class="mb-2 text-xs font-semibold text-muted">
+                            {{ formatSandboxLocalDate(day.date) }}, {{ sandboxWeekdayLabel(day.date) }}
                           </div>
-                          <div class="text-xs text-muted">
-                            {{ sandboxWeekdayLabel(day.date) }}
+                          <div class="flex min-h-20 items-center justify-center rounded-md border border-dashed border-default p-2 text-center text-xs text-muted">
+                            Вне периода
                           </div>
+                        </template>
+
+                        <div
+                          v-if="!day.placeholder"
+                          class="mb-2 text-xs font-semibold text-highlighted"
+                        >
+                          {{ formatSandboxLocalDate(day.date) }}, {{ sandboxWeekdayLabel(day.date) }}
                         </div>
 
                         <div
-                          v-if="day.slots.length === 0"
+                          v-if="!day.placeholder && day.slots.length === 0"
                           class="text-xs text-muted"
                         >
                           Нет доступных слотов
                         </div>
 
                         <div
-                          v-else
+                          v-else-if="!day.placeholder"
                           class="space-y-1.5"
                         >
                           <div
@@ -2363,11 +2410,14 @@ onBeforeUnmount(() => {
                                     : 'text-highlighted',
                                   entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain
                                     ? 'cursor-grab active:cursor-grabbing'
-                                    : ''
+                                    : entry.kind === 'sandbox'
+                                      ? 'cursor-pointer'
+                                      : ''
                                 ]"
                                 :style="entryStyle(entry)"
                                 :title="entryLabel(entry)"
                                 :draggable="entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain"
+                                @click="onEntryClick(entry, $event)"
                                 @dragstart="onEntryDragStart(entry, $event)"
                                 @dragend="clearDragState"
                               >
@@ -2616,7 +2666,6 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </template>
-
     <template #right>
       <SettingsPanel
         v-if="rightPanelKind === 'domain' && selectedDomain"
@@ -2781,7 +2830,14 @@ onBeforeUnmount(() => {
         class="space-y-4"
       >
         <div
-          v-for="(entry, index) in displayedExplanationEntries"
+          v-if="explainedEntries.length === 0"
+          class="py-4 text-sm text-muted"
+        >
+          Урок стоит по расписанию.
+        </div>
+
+        <div
+          v-for="(entry, index) in explainedEntries"
           :key="index"
           class="space-y-3 rounded-lg border border-default p-3"
         >
@@ -2804,7 +2860,10 @@ onBeforeUnmount(() => {
             </UBadge>
           </div>
 
-          <p class="whitespace-pre-line text-sm leading-relaxed text-highlighted">
+          <p
+            v-if="entry.explanation.summary.trim()"
+            class="whitespace-pre-line text-sm leading-relaxed text-highlighted"
+          >
             {{ entry.explanation.summary }}
           </p>
 
@@ -2820,7 +2879,10 @@ onBeforeUnmount(() => {
             </li>
           </ol>
 
-          <details class="rounded-md border border-default bg-elevated/30">
+          <details
+            v-if="hasAlgorithmTrace(entry)"
+            class="rounded-md border border-default bg-elevated/30"
+          >
             <summary class="cursor-pointer px-3 py-2 text-xs font-medium text-muted">
               Трасса алгоритма
             </summary>

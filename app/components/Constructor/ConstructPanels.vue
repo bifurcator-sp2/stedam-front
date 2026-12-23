@@ -114,12 +114,16 @@ onBeforeUnmount(() => {
 })
 
 const gridStyle = computed(() => {
-  // Гибкая сборка колонок в зависимости от видимости панелей
-  const leftCols = props.displayLeft ? `${leftWidth.value}px 4px ` : ''
-  const rightCols = props.displayRight ? ` 4px ${rightWidth.value}px` : ''
-
+  // Всегда 5 колонок: скрытая панель сворачивается до 0px и анимируется
+  // transition по grid-template-columns.
   return {
-    gridTemplateColumns: `${leftCols}1fr${rightCols}`,
+    gridTemplateColumns: [
+      props.displayLeft ? `${leftWidth.value}px` : '0px',
+      props.displayLeft ? '4px' : '0px',
+      '1fr',
+      props.displayRight ? '4px' : '0px',
+      props.displayRight ? `${rightWidth.value}px` : '0px'
+    ].join(' ')
   }
 })
 
@@ -267,26 +271,46 @@ defineExpose({
 
 <template>
   <div class="w-full h-dvh overflow-hidden bg-[var(--ui-bg,#ffffff)]">
-    <div class="grid h-full w-full" :style="gridStyle">
+    <div
+      class="grid h-full w-full"
+      data-construct-grid
+      :data-resizing="resizing ? 'true' : undefined"
+      :style="gridStyle"
+    >
       <!-- === ЛЕВАЯ ПАНЕЛЬ === -->
-      <aside v-if="props.displayLeft" class="flex flex-col min-w-0 min-h-0 overflow-hidden border-r border-[var(--ui-border,#e5e7eb)] bg-[var(--ui-bg,#ffffff)]">
-        <header class="shrink-0 h-12 px-4 flex items-center text-xs font-semibold text-[var(--ui-text-muted,#6b7280)] uppercase tracking-wider border-b border-[var(--ui-border,#e5e7eb)]">
-          <div class="flex items-center justify-between w-full gap-2">
-            <slot name="left-header">
-              <span>{{ props.leftTitle }}</span>
-            </slot>
+      <aside
+        data-panel="left"
+        :inert="props.displayLeft ? undefined : true"
+        :aria-hidden="!props.displayLeft ? 'true' : undefined"
+        class="flex flex-col min-w-0 min-h-0 overflow-hidden"
+        :class="props.displayLeft
+          ? 'border-r border-[var(--ui-border,#e5e7eb)] bg-[var(--ui-bg,#ffffff)]'
+          : 'border-r-0 bg-transparent'"
+      >
+        <div
+          class="flex h-full min-h-0 min-w-0 flex-col"
+          :style="{ width: `${leftWidth}px` }"
+        >
+          <header class="shrink-0 h-12 px-4 flex items-center text-xs font-semibold text-[var(--ui-text-muted,#6b7280)] uppercase tracking-wider border-b border-[var(--ui-border,#e5e7eb)]">
+            <div class="flex items-center justify-between w-full gap-2">
+              <slot name="left-header">
+                <span>{{ props.leftTitle }}</span>
+              </slot>
+            </div>
+          </header>
+          <div class="flex-auto min-h-0" :class="panelScrollClasses">
+            <slot name="left" />
           </div>
-        </header>
-        <div class="flex-auto min-h-0" :class="panelScrollClasses">
-          <slot name="left" />
         </div>
       </aside>
 
       <!-- === ЛЕВЫЙ РЕСАЙЗЕР === -->
       <div
-        v-if="props.displayLeft"
-        class="group relative w-1 cursor-col-resize bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
-        :class="{ 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'left' }"
+        class="group relative w-full min-w-0 overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
+        :class="[
+          { 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'left' },
+          { 'pointer-events-none': !props.displayLeft }
+        ]"
         @pointerdown="startResize('left', $event)"
       >
         <div
@@ -450,11 +474,13 @@ defineExpose({
         </div>
       </main>
 
-      <!-- === ПРАВЫЙ РЕСАЙЗЕР (только если displayRight) === -->
+      <!-- === ПРАВЫЙ РЕСАЙЗЕР === -->
       <div
-        v-if="displayRight"
-        class="group relative w-1 cursor-col-resize bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
-        :class="{ 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'right' }"
+        class="group relative w-full min-w-0 overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
+        :class="[
+          { 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'right' },
+          { 'pointer-events-none': !props.displayRight }
+        ]"
         @pointerdown="startResize('right', $event)"
       >
         <div
@@ -463,22 +489,42 @@ defineExpose({
         />
       </div>
 
-      <!-- === ПРАВАЯ ПАНЕЛЬ (только если displayRight) === -->
+      <!-- === ПРАВАЯ ПАНЕЛЬ === -->
       <aside
-        v-if="displayRight"
-        class="flex flex-col min-w-0 min-h-0 overflow-hidden border-l border-[var(--ui-border,#e5e7eb)] bg-[var(--ui-bg,#ffffff)]"
+        data-panel="right"
+        :inert="props.displayRight ? undefined : true"
+        :aria-hidden="!props.displayRight ? 'true' : undefined"
+        class="flex flex-col min-w-0 min-h-0 overflow-hidden"
+        :class="props.displayRight
+          ? 'border-l border-[var(--ui-border,#e5e7eb)] bg-[var(--ui-bg,#ffffff)]'
+          : 'border-l-0 bg-transparent'"
       >
-        <header class="shrink-0 h-12 px-4 flex items-center text-xs font-semibold text-[var(--ui-text-muted,#6b7280)] uppercase tracking-wider border-b border-[var(--ui-border,#e5e7eb)]">
-          <div class="flex items-center justify-between w-full gap-2">
-            <slot name="right-header">
-              <span>{{ props.rightTitle }}</span>
-            </slot>
+        <div
+          class="flex h-full min-h-0 min-w-0 flex-col"
+          :style="{ width: `${rightWidth}px` }"
+        >
+          <header class="shrink-0 h-12 px-4 flex items-center text-xs font-semibold text-[var(--ui-text-muted,#6b7280)] uppercase tracking-wider border-b border-[var(--ui-border,#e5e7eb)]">
+            <div class="flex items-center justify-between w-full gap-2">
+              <slot name="right-header">
+                <span>{{ props.rightTitle }}</span>
+              </slot>
+            </div>
+          </header>
+          <div class="flex-auto min-h-0" :class="panelScrollClasses">
+            <slot name="right" />
           </div>
-        </header>
-        <div class="flex-auto min-h-0" :class="panelScrollClasses">
-          <slot name="right" />
         </div>
       </aside>
     </div>
   </div>
 </template>
+
+<style scoped>
+[data-construct-grid] {
+  transition: grid-template-columns 280ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+[data-construct-grid][data-resizing='true'] {
+  transition: none;
+}
+</style>

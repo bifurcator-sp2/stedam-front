@@ -66,8 +66,6 @@ const slotConflictParagraphs = computed(() => {
     .filter(Boolean)
 })
 
-const panelsRef = ref<InstanceType<typeof ConstructPanels> | null>(null)
-
 let plansSeq = 0
 let scheduleSeq = 0
 
@@ -473,14 +471,7 @@ const PANEL_OVERLAY_SELECTOR = [
 
 /** Правая панель ConstructPanels — последний <aside> в корне компонента. */
 function isInsideRightPanel(target: Element): boolean {
-  const root = panelsRef.value?.$el
-  if (!(root instanceof HTMLElement)) return false
-
-  const asides = root.querySelectorAll('aside')
-  if (asides.length < 2) return false
-
-  const rightPanel = asides[asides.length - 1]
-  return Boolean(rightPanel && rightPanel.contains(target))
+  return Boolean(target.closest('[data-panel="right"]'))
 }
 
 let pointerDownInPanelContext = false
@@ -500,15 +491,13 @@ function onDocumentPointerDown(event: PointerEvent): void {
 
 /** Клик вне правой панели и вне строки домена складывает панель. */
 function onDocumentClick(event: MouseEvent): void {
-  const fromPanelContext = pointerDownInPanelContext
-  pointerDownInPanelContext = false
-
   if (!settingsOpen.value) return
 
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (fromPanelContext || isPanelContextTarget(target)) return
+  if (event.detail > 0 && pointerDownInPanelContext) return
+  if (isPanelContextTarget(target)) return
 
   closeSettings()
 }
@@ -580,7 +569,6 @@ watch(selectedDomainId, (domainId) => {
 
 <template>
   <ConstructPanels
-    ref="panelsRef"
     data-domains-panels
     :main-title="mainTitle"
     right-title="Настройки домена"
@@ -1006,7 +994,6 @@ watch(selectedDomainId, (domainId) => {
         </template>
       </div>
     </template>
-
     <template #right>
       <SettingsPanel
         v-if="selectedDomain"
