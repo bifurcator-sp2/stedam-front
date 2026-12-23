@@ -483,17 +483,32 @@ function isInsideRightPanel(target: Element): boolean {
   return Boolean(rightPanel && rightPanel.contains(target))
 }
 
+let pointerDownInPanelContext = false
+
+function isPanelContextTarget(target: Element): boolean {
+  if (target.closest('[data-domain-row]')) return true
+  if (target.closest('.cursor-col-resize')) return true
+  if (isInsideRightPanel(target)) return true
+  if (target.closest(PANEL_OVERLAY_SELECTOR)) return true
+  return false
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  const target = event.target
+  pointerDownInPanelContext = target instanceof Element && isPanelContextTarget(target)
+}
+
 /** Клик вне правой панели и вне строки домена складывает панель. */
 function onDocumentClick(event: MouseEvent): void {
+  const fromPanelContext = pointerDownInPanelContext
+  pointerDownInPanelContext = false
+
   if (!settingsOpen.value) return
 
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (target.closest('[data-domain-row]')) return
-  if (target.closest('.cursor-col-resize')) return
-  if (isInsideRightPanel(target)) return
-  if (target.closest(PANEL_OVERLAY_SELECTOR)) return
+  if (fromPanelContext || isPanelContextTarget(target)) return
 
   closeSettings()
 }
@@ -502,11 +517,13 @@ let mounted = false
 
 onMounted(() => {
   mounted = true
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
   document.addEventListener('click', onDocumentClick)
   void loadDomains()
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onDocumentClick)
 })
 

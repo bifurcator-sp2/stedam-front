@@ -686,7 +686,10 @@ defineExpose({ validate, getRules })
           </div>
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <UFormField label="Размер блока">
+            <UFormField
+              label="Размер блока"
+              :ui="{ label: 'min-h-[3.75rem]' }"
+            >
               <UInput
                 :model-value="form.aggregationSize"
                 type="number"
@@ -703,7 +706,10 @@ defineExpose({ validate, getRules })
               </p>
             </UFormField>
 
-            <UFormField label="Минимум свободных дней между блоками">
+            <UFormField
+              label="Минимум свободных дней между блоками"
+              :ui="{ label: 'min-h-[3.75rem]' }"
+            >
               <UInput
                 :model-value="form.minDaysBetween"
                 type="number"
@@ -720,7 +726,10 @@ defineExpose({ validate, getRules })
               </p>
             </UFormField>
 
-            <UFormField label="Минимум слотов между блоками внутри дня">
+            <UFormField
+              label="Минимум слотов между блоками внутри дня"
+              :ui="{ label: 'min-h-[3.75rem]' }"
+            >
               <UInput
                 :model-value="form.minLessonsBetween"
                 type="number"

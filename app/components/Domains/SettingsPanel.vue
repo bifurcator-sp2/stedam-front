@@ -15,6 +15,21 @@ interface AvailabilityForm {
   windows: TimeWindow[]
 }
 
+interface LessonPeriodForm {
+  duration: number
+  break: number
+}
+
+interface LessonWeekForm {
+  start_time: string
+  lessons: LessonPeriodForm[]
+}
+
+interface LessonScheduleForm {
+  weekdays: WeekdayCode[]
+  weeks: LessonWeekForm[]
+}
+
 interface DateRangeForm {
   from: string
   to: string
@@ -51,6 +66,7 @@ interface RulesFormState {
   maxLessonsPerWeek: number
   periodical: DomainPeriodicalRules
   availability: AvailabilityForm[]
+  lessonSchedule: LessonScheduleForm
   availableDateRanges: DateRangeForm[]
   exceptions: ExceptionForm[]
   unavailableDateRanges: UnavailableRangeForm[]
@@ -70,6 +86,7 @@ interface SettingsValidationErrors {
   maxLessonsPerWeek?: string
   limits?: string
   availability?: string
+  lessonSchedule?: string
   availableDateRanges?: string
   exceptions?: string
   unavailableDateRanges?: string
@@ -98,19 +115,6 @@ const saving = ref(false)
 
 const currentDomain = ref<LearnDomain | null>(null)
 
-const mainForm = reactive({
-  title: '',
-  description: '',
-  timezone: ''
-})
-
-const rulesForm = reactive<RulesFormState>(createEmptyRulesForm())
-
-const initialMainSnapshot = ref('')
-const initialRulesSnapshot = ref('')
-
-let loadSeq = 0
-
 const WEEKDAY_ORDER: WeekdayCode[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
 
 const PERIOD_OPTIONS: Array<{ label: string, value: DomainPeriodicityPeriod }> = [
@@ -118,6 +122,33 @@ const PERIOD_OPTIONS: Array<{ label: string, value: DomainPeriodicityPeriod }> =
   { label: 'Месяц', value: 'month' },
   { label: 'Год', value: 'year' }
 ]
+
+const mainForm = reactive({
+  title: '',
+  description: '',
+  timezone: ''
+})
+
+const rulesForm = reactive<RulesFormState>(createEmptyRulesForm())
+const multiWeekSchedule = computed(() => {
+  return rulesForm.periodical.enabled && rulesForm.lessonSchedule.weeks.length > 1
+})
+
+const lessonCycleWeeks = computed(() => {
+  const length = Number(rulesForm.periodical.periodLength)
+  return Number.isInteger(length) && length > 0 ? length : 0
+})
+
+const canAddLessonWeek = computed(() => {
+  return rulesForm.periodical.enabled
+    && rulesForm.periodical.period === 'week'
+    && rulesForm.lessonSchedule.weeks.length < lessonCycleWeeks.value
+})
+
+const initialMainSnapshot = ref('')
+const initialRulesSnapshot = ref('')
+
+let loadSeq = 0
 
 function createEmptyRulesForm(): RulesFormState {
   return {
@@ -130,6 +161,7 @@ function createEmptyRulesForm(): RulesFormState {
       periodLength: 1
     },
     availability: [],
+    lessonSchedule: createDefaultLessonSchedule([]),
     availableDateRanges: [],
     exceptions: [],
     unavailableDateRanges: [],
@@ -150,6 +182,75 @@ function normalizeWeekdays(days: unknown): WeekdayCode[] {
   }
 
   return WEEKDAY_ORDER.filter(day => selected.has(day))
+}
+
+function availabilityWeekdays(availability: AvailabilityForm[]): WeekdayCode[] {
+  const selected = new Set<WeekdayCode>()
+  for (const row of availability) {
+    for (const day of row.weekdays) selected.add(day)
+  }
+  return WEEKDAY_ORDER.filter(day => selected.has(day))
+}
+
+function availabilityStartTime(availability: AvailabilityForm[]): string {
+  for (const row of availability) {
+    for (const timeWindow of row.windows) {
+      if (/^\d{2}:\d{2}$/.test(timeWindow.from)) return timeWindow.from
+    }
+  }
+  return '08:00'
+}
+
+function createDefaultLessonSchedule(availability: AvailabilityForm[] = []): LessonScheduleForm {
+  const weekdays = availabilityWeekdays(availability)
+  return {
+    weekdays: weekdays.length > 0 ? weekdays : ['MO', 'TU', 'WE', 'TH', 'FR'],
+    weeks: [
+      {
+        start_time: availabilityStartTime(availability),
+        lessons: Array.from({ length: 6 }, () => ({ duration: 60, break: 0 }))
+      }
+    ]
+  }
+}
+
+function parseLessonSchedule(source: unknown, availability: AvailabilityForm[]): LessonScheduleForm {
+  if (!isRecord(source)) return createDefaultLessonSchedule(availability)
+
+  const parsedWeekdays = normalizeWeekdays(source.weekdays)
+  const fallback = createDefaultLessonSchedule(availability)
+  const weekdays = parsedWeekdays.length > 0 ? parsedWeekdays : fallback.weekdays
+
+  const weeks = toRecordArray(source.weeks)
+    .map((week) => {
+      const lessons = toRecordArray(week.lessons).map((lesson) => {
+        const duration = Number(lesson.duration)
+        const breakValue = Number(lesson.break)
+        return {
+          duration: Number.isInteger(duration) && duration > 0 ? duration : 60,
+          break: Number.isInteger(breakValue) && breakValue >= 0 ? breakValue : 0
+        }
+      })
+
+      return {
+        start_time: typeof week.start_time === 'string'
+          ? week.start_time.slice(0, 5)
+          : '08:00',
+        lessons
+      }
+    })
+    .filter(week => week.lessons.length > 0)
+
+  return {
+    weekdays,
+    weeks: weeks.length > 0 ? weeks : fallback.weeks
+  }
+}
+
+function parseTimeToMinutes(value: string): number | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value)
+  if (!match) return null
+  return Number(match[1]) * 60 + Number(match[2])
 }
 
 function toTimeWindows(raw: unknown): TimeWindow[] {
@@ -187,6 +288,7 @@ function rulesToForm(source: unknown): RulesFormState {
     weekdays: normalizeWeekdays(row.weekdays),
     windows: toTimeWindows(row.windows)
   }))
+  const lessonSchedule = parseLessonSchedule(rules.lesson_schedule, availability)
 
   const availableDateRanges: DateRangeForm[] = toRecordArray(rules.available_date_ranges).map(row => ({
     from: toStringValue(row.from),
@@ -259,6 +361,7 @@ function rulesToForm(source: unknown): RulesFormState {
       periodLength: periodicalLength
     },
     availability,
+    lessonSchedule,
     availableDateRanges,
     exceptions,
     unavailableDateRanges,
@@ -275,12 +378,14 @@ function windowsPayload(windows: TimeWindow[]): TimeWindow[] {
 function formToRules(): DomainScheduleRules {
   const rules: DomainScheduleRules = { version: 1 }
 
-  if (rulesForm.availability.length > 0) {
+  if (!rulesForm.periodical.enabled && rulesForm.availability.length > 0) {
     rules.availability = rulesForm.availability.map(row => ({
       weekdays: normalizeWeekdays(row.weekdays),
       windows: windowsPayload(row.windows)
     }))
   }
+
+  rules.availability_mode = rulesForm.periodical.enabled ? 'lessons_breaks' : 'windows'
 
   if (rulesForm.availableDateRanges.length > 0) {
     rules.available_date_ranges = rulesForm.availableDateRanges.map((row) => {
@@ -319,10 +424,26 @@ function formToRules(): DomainScheduleRules {
     }))
   }
 
+  if (rulesForm.periodical.enabled) {
+    rules.lesson_schedule = {
+      weekdays: normalizeWeekdays(rulesForm.lessonSchedule.weekdays),
+      weeks: rulesForm.lessonSchedule.weeks.map(week => ({
+        start_time: week.start_time,
+        lessons: week.lessons.map(lesson => ({
+          duration: Number(lesson.duration),
+          break: Number(lesson.break)
+        }))
+      }))
+    }
+  }
+
+  const multiWeek = rulesForm.periodical.enabled && rulesForm.lessonSchedule.weeks.length > 1
   rules.periodical = {
     enabled: rulesForm.periodical.enabled,
-    period: rulesForm.periodical.period,
-    periodLength: Number(rulesForm.periodical.periodLength)
+    period: multiWeek ? 'week' : rulesForm.periodical.period,
+    periodLength: multiWeek
+      ? rulesForm.lessonSchedule.weeks.length
+      : Number(rulesForm.periodical.periodLength)
   }
 
   rules.limits = {
@@ -520,6 +641,116 @@ function removeUnavailableSlot(index: number): void {
   rulesForm.unavailableSlots.splice(index, 1)
 }
 
+function addLessonWeek(): void {
+  if (!canAddLessonWeek.value) return
+
+  const weeks = rulesForm.lessonSchedule.weeks
+  const previous = weeks[weeks.length - 1]
+
+  if (weeks.length >= 1) {
+    rulesForm.periodical.period = 'week'
+  }
+
+  weeks.push({
+    start_time: previous?.start_time ?? '08:00',
+    lessons: previous
+      ? previous.lessons.map(lesson => ({ ...lesson }))
+      : [{ duration: 60, break: 0 }]
+  })
+}
+
+function removeLessonWeek(index: number): void {
+  if (rulesForm.lessonSchedule.weeks.length <= 1) return
+  rulesForm.lessonSchedule.weeks.splice(index, 1)
+}
+
+function addLessonPeriod(weekIndex: number): void {
+  const week = rulesForm.lessonSchedule.weeks[weekIndex]
+  if (!week) return
+  const previous = week.lessons[week.lessons.length - 1]
+  week.lessons.push({
+    duration: previous?.duration ?? 60,
+    break: previous?.break ?? 0
+  })
+}
+
+function removeLessonPeriod(weekIndex: number, lessonIndex: number): void {
+  const week = rulesForm.lessonSchedule.weeks[weekIndex]
+  if (!week || week.lessons.length <= 1) return
+  week.lessons.splice(lessonIndex, 1)
+}
+
+function lessonLimitWarning(weekIndex: number, lessonIndex: number): string | null {
+  const week = rulesForm.lessonSchedule.weeks[weekIndex]
+  const lesson = week?.lessons[lessonIndex]
+  if (!week || !lesson) return null
+
+  const reasons: string[] = []
+
+  const maxLessonsPerDay = Number(rulesForm.maxLessonsPerDay)
+  if (Number.isInteger(maxLessonsPerDay) && maxLessonsPerDay > 0 && lessonIndex >= maxLessonsPerDay) {
+    reasons.push(`лимит уроков в день — ${maxLessonsPerDay}`)
+  }
+
+  const maxMinutesPerDay = Number(rulesForm.maxMinutesPerDay)
+  if (Number.isInteger(maxMinutesPerDay) && maxMinutesPerDay > 0) {
+    let usedMinutes = 0
+    for (let index = 0; index <= lessonIndex; index += 1) {
+      const duration = Number(week.lessons[index]?.duration)
+      if (Number.isFinite(duration) && duration > 0) usedMinutes += duration
+    }
+    if (usedMinutes > maxMinutesPerDay) {
+      reasons.push(`лимит часов в день — ${maxMinutesPerDay} мин`)
+    }
+  }
+
+  const maxLessonsPerWeek = Number(rulesForm.maxLessonsPerWeek)
+  const weekdaysCount = rulesForm.lessonSchedule.weekdays.length
+  if (
+    Number.isInteger(maxLessonsPerWeek)
+    && maxLessonsPerWeek > 0
+    && weekdaysCount > 0
+  ) {
+    const perDayLimit = Math.floor(maxLessonsPerWeek / weekdaysCount)
+    if (lessonIndex >= perDayLimit) {
+      reasons.push(`лимит уроков в неделю — ${maxLessonsPerWeek}`)
+    }
+  }
+
+  return reasons.length > 0 ? `Урок выходит за ${reasons.join('; ')}` : null
+}
+
+const hasLessonLimitWarnings = computed(() => {
+  for (const [weekIndex, week] of rulesForm.lessonSchedule.weeks.entries()) {
+    for (let lessonIndex = 0; lessonIndex < week.lessons.length; lessonIndex += 1) {
+      if (lessonLimitWarning(weekIndex, lessonIndex)) return true
+    }
+  }
+  return false
+})
+
+watch(
+  () => rulesForm.lessonSchedule.weeks.length,
+  (count) => {
+    if (rulesForm.periodical.enabled && count > 1) {
+      rulesForm.periodical.period = 'week'
+    }
+  }
+)
+
+watch(
+  () => rulesForm.periodical.enabled,
+  (enabled) => {
+    if (!enabled) return
+    if (rulesForm.lessonSchedule.weeks.length === 0) {
+      rulesForm.lessonSchedule = createDefaultLessonSchedule(rulesForm.availability)
+    }
+    if (rulesForm.lessonSchedule.weekdays.length === 0) {
+      rulesForm.lessonSchedule.weekdays = createDefaultLessonSchedule(rulesForm.availability).weekdays
+    }
+  }
+)
+
 function clearValidationErrors(): void {
   validationErrors.title = undefined
   validationErrors.timezone = undefined
@@ -529,6 +760,7 @@ function clearValidationErrors(): void {
   validationErrors.maxLessonsPerWeek = undefined
   validationErrors.limits = undefined
   validationErrors.availability = undefined
+  validationErrors.lessonSchedule = undefined
   validationErrors.availableDateRanges = undefined
   validationErrors.exceptions = undefined
   validationErrors.unavailableDateRanges = undefined
@@ -596,19 +828,67 @@ function validateRulesForm(): boolean {
     validationErrors.limits = 'Укажите хотя бы один лимит: максимум часов в день, уроков в день или уроков в неделю'
   }
 
-  for (const [index, row] of rulesForm.availability.entries()) {
-    let error: string | null = null
-    if (row.weekdays.length === 0) {
-      error = `Строка ${index + 1}: выберите хотя бы один день`
-    } else if (row.windows.length === 0) {
-      error = `Строка ${index + 1}: добавьте хотя бы одно окно времени`
+  if (!rulesForm.periodical.enabled) {
+    for (const [index, row] of rulesForm.availability.entries()) {
+      let error: string | null = null
+      if (row.weekdays.length === 0) {
+        error = `Строка ${index + 1}: выберите хотя бы один день`
+      } else if (row.windows.length === 0) {
+        error = `Строка ${index + 1}: добавьте хотя бы одно окно времени`
+      } else {
+        error = validateWindows(row.windows, `Строка ${index + 1}`)
+      }
+      if (error) {
+        validationErrors.availability = error
+        break
+      }
+    }
+  } else {
+    const schedule = rulesForm.lessonSchedule
+    let scheduleError: string | null = null
+
+    if (schedule.weekdays.length === 0) {
+      scheduleError = 'Выберите хотя бы один день недели'
+    } else if (schedule.weeks.length === 0) {
+      scheduleError = 'Добавьте хотя бы одну неделю'
     } else {
-      error = validateWindows(row.windows, `Строка ${index + 1}`)
+      for (const [weekIndex, week] of schedule.weeks.entries()) {
+        const startMinutes = parseTimeToMinutes(week.start_time)
+        if (startMinutes === null) {
+          scheduleError = `Неделя ${weekIndex + 1}: укажите время начала уроков`
+          break
+        }
+        if (week.lessons.length === 0) {
+          scheduleError = `Неделя ${weekIndex + 1}: добавьте хотя бы один урок`
+          break
+        }
+
+        let cursor = startMinutes
+        for (const [lessonIndex, lesson] of week.lessons.entries()) {
+          const duration = Number(lesson.duration)
+          const breakMinutes = Number(lesson.break)
+
+          if (!Number.isInteger(duration) || duration < 1) {
+            scheduleError = `Неделя ${weekIndex + 1}, урок ${lessonIndex + 1}: длительность должна быть целым числом больше 0`
+            break
+          }
+          if (!Number.isInteger(breakMinutes) || breakMinutes < 0) {
+            scheduleError = `Неделя ${weekIndex + 1}, урок ${lessonIndex + 1}: перерыв должен быть целым числом не меньше 0`
+            break
+          }
+
+          cursor += duration + breakMinutes
+        }
+
+        if (scheduleError) break
+        if (cursor > 1440) {
+          scheduleError = `Неделя ${weekIndex + 1}: расписание уроков не помещается в сутки`
+          break
+        }
+      }
     }
-    if (error) {
-      validationErrors.availability = error
-      break
-    }
+
+    if (scheduleError) validationErrors.lessonSchedule = scheduleError
   }
 
   for (const [index, row] of rulesForm.availableDateRanges.entries()) {
@@ -855,7 +1135,7 @@ async function save(): Promise<void> {
           class="space-y-5"
         >
           <p class="text-xs text-muted">
-            Время в окнах — локальное время домена
+            Время в окнах и расписании уроков — локальное время домена
             ({{ mainForm.timezone || currentDomain?.timezone || '—' }}).
           </p>
 
@@ -948,7 +1228,8 @@ async function save(): Promise<void> {
                 Периодичность
               </h3>
               <p class="text-xs text-muted">
-                Повторяемость расписания домена. Сохраняется в правилах домена и пока не влияет на расчёт.
+                Повторяемость расписания домена. При включённой периодичности используется
+                расписание уроков с перерывами, при выключенной — окна доступности.
               </p>
             </div>
 
@@ -965,13 +1246,15 @@ async function save(): Promise<void> {
                   value-key="value"
                   label-key="label"
                   class="w-full"
-                  :disabled="!rulesForm.periodical.enabled"
+                  :disabled="!rulesForm.periodical.enabled || multiWeekSchedule"
                 />
               </UFormField>
 
               <UFormField
                 label="Длина периода"
-                help="Целое число больше 0"
+                :help="rulesForm.periodical.period === 'week'
+                  ? 'Количество недель в цикле'
+                  : 'Длина цикла'"
               >
                 <UInput
                   v-model.number="rulesForm.periodical.periodLength"
@@ -991,7 +1274,10 @@ async function save(): Promise<void> {
             </div>
           </section>
 
-          <section class="space-y-3">
+          <section
+            v-if="!rulesForm.periodical.enabled"
+            class="space-y-3"
+          >
             <div class="flex items-start justify-between gap-2">
               <div>
                 <h3 class="text-sm font-semibold text-highlighted">
@@ -1043,6 +1329,163 @@ async function save(): Promise<void> {
                 <DomainsWindowsEditor v-model="row.windows" />
               </div>
             </div>
+          </section>
+
+          <section
+            v-else
+            class="space-y-3 rounded-lg border border-default p-3"
+          >
+            <div>
+              <h3 class="text-sm font-semibold text-highlighted">
+                Расписание уроков
+              </h3>
+              <p class="text-xs text-muted">
+                Длительность уроков и перерыв после каждого. Одна неделя применяется
+                ко всем неделям цикла; несколько недель задают цикличность расписания.
+              </p>
+              <p
+                v-if="hasLessonLimitWarnings"
+                class="mt-1.5 flex items-start gap-1.5 text-xs text-warning"
+              >
+                <UIcon
+                  name="i-lucide-triangle-alert"
+                  class="mt-0.5 size-3.5 shrink-0"
+                />
+                <span>Некоторые уроки выходят за лимиты домена — они отмечены предупреждением.</span>
+              </p>
+            </div>
+
+            <div>
+              <p class="mb-1.5 text-xs font-medium text-muted">
+                Дни недели
+              </p>
+              <DomainsWeekdayPicker v-model="rulesForm.lessonSchedule.weekdays" />
+            </div>
+
+            <div
+              v-for="(week, weekIndex) in rulesForm.lessonSchedule.weeks"
+              :key="weekIndex"
+              class="space-y-3 rounded-lg border border-default p-3"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">
+                  Неделя {{ weekIndex + 1 }}
+                </h4>
+                <UButton
+                  icon="i-lucide-trash-2"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  square
+                  aria-label="Удалить неделю"
+                  :disabled="rulesForm.lessonSchedule.weeks.length <= 1"
+                  @click="removeLessonWeek(weekIndex)"
+                />
+              </div>
+
+              <UFormField label="Начало уроков">
+                <UInput
+                  v-model="week.start_time"
+                  type="time"
+                  size="sm"
+                  class="w-32"
+                />
+              </UFormField>
+
+              <div class="space-y-2">
+                <div
+                  v-for="(lesson, lessonIndex) in week.lessons"
+                  :key="lessonIndex"
+                  class="flex flex-wrap items-end gap-2"
+                  :class="lessonLimitWarning(weekIndex, lessonIndex)
+                    ? 'rounded-md border border-warning/50 bg-warning/5 p-2'
+                    : ''"
+                >
+                  <UFormField label="Длительность, мин">
+                    <UInput
+                      v-model.number="lesson.duration"
+                      type="number"
+                      min="1"
+                      step="1"
+                      class="w-32"
+                    />
+                  </UFormField>
+
+                  <UFormField label="Перерыв после, мин">
+                    <UInput
+                      v-model.number="lesson.break"
+                      type="number"
+                      min="0"
+                      step="1"
+                      class="w-32"
+                    />
+                  </UFormField>
+
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    square
+                    aria-label="Удалить урок"
+                    :disabled="week.lessons.length <= 1"
+                    @click="removeLessonPeriod(weekIndex, lessonIndex)"
+                  />
+
+                  <div
+                    v-if="lessonLimitWarning(weekIndex, lessonIndex)"
+                    class="flex basis-full items-start gap-1.5 text-xs text-warning"
+                  >
+                    <UIcon
+                      name="i-lucide-triangle-alert"
+                      class="mt-0.5 size-3.5 shrink-0"
+                    />
+                    <span>{{ lessonLimitWarning(weekIndex, lessonIndex) }}</span>
+                  </div>
+                </div>
+
+                <UButton
+                  icon="i-lucide-plus"
+                  color="neutral"
+                  variant="soft"
+                  size="xs"
+                  label="Добавить урок"
+                  @click="addLessonPeriod(weekIndex)"
+                />
+              </div>
+            </div>
+
+            <UButton
+              icon="i-lucide-plus"
+              color="neutral"
+              variant="soft"
+              size="xs"
+              label="Добавить неделю"
+              :disabled="!canAddLessonWeek"
+              @click="addLessonWeek"
+            />
+
+            <p
+              v-if="!canAddLessonWeek && rulesForm.periodical.period !== 'week'"
+              class="text-xs text-muted"
+            >
+              Чтобы добавлять недели, выберите период «Неделя».
+            </p>
+
+            <p
+              v-else-if="!canAddLessonWeek"
+              class="text-xs text-muted"
+            >
+              Чтобы добавить неделю, увеличьте длину периода: она должна быть больше
+              числа уже описанных недель.
+            </p>
+
+            <p
+              v-if="validationErrors.lessonSchedule"
+              class="text-xs text-error"
+            >
+              {{ validationErrors.lessonSchedule }}
+            </p>
           </section>
 
           <section class="space-y-3">

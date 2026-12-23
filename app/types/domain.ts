@@ -50,10 +50,29 @@ export interface DomainPeriodicalRules {
   periodLength: number
 }
 
+export type DomainAvailabilityMode = 'windows' | 'lessons_breaks'
+
+export interface DomainLessonPeriod {
+  duration: number
+  break: number
+}
+
+export interface DomainLessonWeek {
+  start_time: string
+  lessons: DomainLessonPeriod[]
+}
+
+export interface DomainLessonSchedule {
+  weekdays?: WeekdayCode[]
+  weeks: DomainLessonWeek[]
+}
+
 /** Правила расписания домена, формат v1 (docs/scheduler.md §2.4.2). */
 export interface DomainScheduleRules {
   version: 1
   periodical?: DomainPeriodicalRules
+  availability_mode?: DomainAvailabilityMode
+  lesson_schedule?: DomainLessonSchedule
   availability?: AvailabilityRule[]
   available_date_ranges?: DomainDateRange[]
   exceptions?: DomainException[]

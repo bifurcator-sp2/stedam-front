@@ -1688,18 +1688,33 @@ function isInsideRightPanel(target: Element): boolean {
   return Boolean(rightPanel && rightPanel.contains(target))
 }
 
+let pointerDownInPanelContext = false
+
+function isPanelContextTarget(target: Element): boolean {
+  if (target.closest('[data-panel-trigger]')) return true
+  if (target.closest('[data-domain-row]')) return true
+  if (target.closest('[data-plan-row]')) return true
+  if (target.closest('.cursor-col-resize')) return true
+  if (isInsideRightPanel(target)) return true
+  if (target.closest(PANEL_OVERLAY_SELECTOR)) return true
+  return false
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  const target = event.target
+  pointerDownInPanelContext = target instanceof Element && isPanelContextTarget(target)
+}
+
 function onPanelOutsideClick(event: MouseEvent): void {
+  const fromPanelContext = pointerDownInPanelContext
+  pointerDownInPanelContext = false
+
   if (!rightPanelVisible.value) return
 
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (target.closest('[data-panel-trigger]')) return
-  if (target.closest('[data-domain-row]')) return
-  if (target.closest('[data-plan-row]')) return
-  if (target.closest('.cursor-col-resize')) return
-  if (isInsideRightPanel(target)) return
-  if (target.closest(PANEL_OVERLAY_SELECTOR)) return
+  if (fromPanelContext || isPanelContextTarget(target)) return
 
   closeRightPanel()
 }
@@ -1711,6 +1726,7 @@ onMounted(() => {
     ganttNowMs.value = Date.now()
   }, 60000)
   document.addEventListener('click', closeGanttTickTooltip)
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
   document.addEventListener('click', onPanelOutsideClick)
   void loadDomains()
 })
@@ -1728,6 +1744,7 @@ watch(
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeGanttTickTooltip)
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onPanelOutsideClick)
   if (ganttNowTimer) {
     clearInterval(ganttNowTimer)
