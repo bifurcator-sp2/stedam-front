@@ -15,6 +15,8 @@
     "@fontsource/pt-serif": "^5.3.0",
     "@iconify-json/simple-icons": "^1.2.95",
     "@iconify/vue": "^5.0.3",
+    "@internationalized/date": "^3.12.4",
+    "@mediapipe/tasks-vision": "^1.4.0",
     "@nuxt/content": "^3.16.0",
     "@nuxt/image": "^2.1.0",
     "@nuxt/ui": "^4.11.1",

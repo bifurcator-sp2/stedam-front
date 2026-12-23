@@ -50,7 +50,7 @@ function declineCookies() {
               </h3>
               <p class="text-xs text-muted mt-1 leading-relaxed">
                 {{ t('cookies.description', 'Этот сайт использует файлы cookie для улучшения работы, аналитики и персонализации. Продолжая использовать сайт, вы соглашаетесь с нашей политикой.') }}
-                <ULink to="/privacy" class="text-primary hover:underline" target="_blank">
+                <ULink to="/profile/privacy" class="text-primary hover:underline" target="_blank">
                   {{ t('cookies.policy', 'Политика конфиденциальности') }}
                 </ULink>.
               </p>

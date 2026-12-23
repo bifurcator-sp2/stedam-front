@@ -23,7 +23,7 @@ export const useAuth = () => {
   const api = useApi()
 
   const roles = computed<string[]>(() => user.value?.roles ?? [])
-  const allRoles = computed<string[]>(() => user.value?.allRoles ?? [])
+  const allRoles = computed<AuthUser['allRoles']>(() => user.value?.allRoles ?? [])
   const permissions = computed<string[]>(() => user.value?.permissions ?? [])
   const rolesCount = computed<number>(() => user.value?.rolesCount ?? 0)
   const isEmailVerified = computed<boolean>(() =>

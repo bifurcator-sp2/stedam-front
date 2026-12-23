@@ -6,6 +6,7 @@ const description = 'Stedam Отправить запрос'
 definePageMeta({
   layout: 'main',
   title: title,   // 👈 meta.title
+  alias: ['/my-queries']
 })
 
 

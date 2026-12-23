@@ -10,7 +10,7 @@ export default defineNuxtRouteMiddleware((to) => {
   if (to.path === '/setroles') return
 
   // Страницы, доступные без ролей
-  const allowedWithoutRoles = ['/logout', '/profile', '/verify-email']
+  const allowedWithoutRoles = ['/logout', '/profile/personal', '/personal', '/verify-email']
   if (allowedWithoutRoles.includes(to.path)) return
 
   // Если ролей нет — принудительно на /setroles

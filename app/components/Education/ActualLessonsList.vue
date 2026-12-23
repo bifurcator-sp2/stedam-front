@@ -210,7 +210,7 @@ function onGradeOpen(l: LessonListItem) {
 </script>
 
 <template>
-  <div class="flex flex-col gap-5 p-6 max-w-3xl mx-auto w-full">
+  <div class="flex flex-col gap-4 sm:gap-5 p-3 sm:p-6 max-w-3xl mx-auto w-full">
     <!-- === Поиск === -->
     <div class="relative">
       <UIcon
@@ -221,7 +221,7 @@ function onGradeOpen(l: LessonListItem) {
         v-model="searchInput"
         type="text"
         placeholder="Поиск по урокам (от 3-х букв)..."
-        class="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 dark:focus:ring-indigo-900"
+        class="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 dark:focus:ring-indigo-900"
       />
 
       <!-- Кнопка очистки поиска (появляется, если есть текст) -->
@@ -237,15 +237,15 @@ function onGradeOpen(l: LessonListItem) {
     </div>
 
     <!-- === Фильтры === -->
-    <div class="flex flex-nowrap gap-2">
+    <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-nowrap">
       <UButton
         v-for="f in FILTERS"
         :key="f.value"
         :label="f.label"
         :icon="f.icon"
         size="sm"
-        class="flex-1 min-w-0 justify-center"
-        :ui="{ base: 'whitespace-normal' }"
+        class="w-full min-w-0 justify-center sm:flex-1"
+        :ui="{ base: 'whitespace-normal', label: 'whitespace-normal text-center leading-tight' }"
         :color="f.color"
         :variant="currentFilter === f.value ? 'solid' : 'subtle'"
         @click="setFilter(f.value)"
@@ -289,7 +289,8 @@ function onGradeOpen(l: LessonListItem) {
                   :icon="scopeMeta(l).icon"
                   color="neutral"
                   variant="solid"
-                  class="flex-col gap-1 px-3 py-2 text-white"
+                  class="w-full flex-row justify-center gap-2 px-3 py-2 text-white sm:w-auto sm:flex-col sm:gap-1"
+                  :ui="{ label: 'whitespace-normal text-center leading-tight' }"
                   :style="lessonMarkStyle(l)"
                   :aria-disabled="gradeLearnId(l) === null"
                   :class="gradeLearnId(l) === null ? 'cursor-default' : 'cursor-pointer'"
@@ -312,7 +313,8 @@ function onGradeOpen(l: LessonListItem) {
                   :label="scopeMeta(l).label"
                   :color="scopeMeta(l).color"
                   variant="subtle"
-                  class="flex-col gap-1 px-3 py-2 text-[11px]"
+                  class="w-full flex-row justify-center gap-2 px-3 py-2 text-[11px] sm:w-auto sm:flex-col sm:gap-1"
+                  :ui="{ label: 'whitespace-normal text-center leading-tight' }"
                   :aria-disabled="scopeMeta(l).href === null"
                   @click="onLessonOpen(l)"
                 />
@@ -322,7 +324,7 @@ function onGradeOpen(l: LessonListItem) {
         </ul>
 
         <!-- === Простая пагинация === -->
-        <div class="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200 dark:border-slate-800 sm:gap-3">
           <UButton
             icon="i-lucide-chevron-left"
             color="neutral"

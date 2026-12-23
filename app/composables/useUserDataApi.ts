@@ -11,6 +11,7 @@ export interface UserData {
   age: number | null
   gender: 'male' | 'female' | null
   country_id: number | null
+  direction?: 'ltr' | 'rtl'
   country: {
     id: number
     iso2: string

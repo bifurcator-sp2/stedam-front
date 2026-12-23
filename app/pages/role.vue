@@ -27,7 +27,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { label: 'Дашборд', icon: 'i-lucide-layout-dashboard', to: '/dashboard' },
-  { label: 'Профиль', icon: 'i-lucide-user', to: '/profile' },
+  { label: 'Профиль', icon: 'i-lucide-user', to: '/profile/personal' },
   { label: 'Роли', icon: 'i-lucide-shield', to: '/roles' },
   { label: 'Пользователи', icon: 'i-lucide-users', to: '/users' },
   { label: 'Страны', icon: 'i-lucide-globe', to: '/countries' },

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 
-const title = 'Сообщество'
-const description = 'Stedam Сообщество'
+const title = 'Уведомления'
+const description = 'Stedam Уведомления'
 
 definePageMeta({
   layout: 'main',
   title: title,   // 👈 meta.title
+  alias: ['/notifications']
 })
 
 
@@ -22,5 +23,5 @@ useSeoMeta({
 </script>
 
 <template>
-<CabinetCommunity />
+  <CabinetMyNotifications />
 </template>

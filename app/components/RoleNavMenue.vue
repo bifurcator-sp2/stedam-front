@@ -66,13 +66,12 @@ const { getActiveRole } = useActiveRole()
 // navItems не пересчитается, и watcher ниже не сработает корректно
 const activeRole = computed(() => getActiveRole())
 
-const navItemsShared: NavItem[] = [
+const navItemsShared: NavEntry[] = [
   { separator: true },
   { label: 'Профиль', icon: 'i-lucide-circle-user', to: '/profile' },
-  { label: 'Заявки', icon: 'i-lucide-send', to: '/my-queries' },
-  { label: 'Уведомления', icon: 'i-lucide-bell-ring', to: '/notifications' },
-  { label: 'Сообщество', icon: 'i-lucide-users-round', to: '/community' },
-  { label: t('privacy.title'), icon: 'i-lucide-cookie', to: '/privacy' },
+  { label: 'Поддержка', icon: 'i-lucide-life-buoy', to: '/support' },
+  { label: 'Настройки', icon: 'i-lucide-settings', to: '/settings' },
+  { label: 'Выйти', icon: 'i-lucide-log-out', to: '/logout' },
 ]
 
 const navItemsByRoles: Record<string, NavEntry[]> = {
@@ -90,7 +89,7 @@ const navItemsByRoles: Record<string, NavEntry[]> = {
   ],
   teacher: [
     { label: 'Работы', icon: 'i-lucide-file-check-2', to: '/grade' },
-    { label: '?Курсы', icon: 'i-lucide-graduation-cap', to: '/teacher-courses' },
+    { label: 'Учебная нагрузка', icon: 'i-lucide-graduation-cap', to: '/domains' },
     { label: '?Журнал', icon: 'i-lucide-calendar-check', to: '/teacher-sheduler' },
     { label: '?Прогресс', icon: 'i-lucide-chart-line', to: '/teacher-grades' },
     { separator: true },
@@ -126,7 +125,8 @@ function pushEntries(target: NavEntry[], source: NavEntry[]) {
   }
 }
 
-const navItems = computed<NavEntry[]>(() => {
+/** Ролевые пункты (активная роль + системные роли). */
+const roleItems = computed<NavEntry[]>(() => {
   const items: NavEntry[] = []
   const addedRoles = new Set<string>()
 
@@ -150,9 +150,6 @@ const navItems = computed<NavEntry[]>(() => {
     addedRoles.add(roleName)
   })
 
-  // 3. Общие пункты
-  pushEntries(items, navItemsShared)
-
   // Сепаратор не должен «висеть» в конце меню
   const last = items[items.length - 1]
   if (last && isSeparator(last)) items.pop()
@@ -160,19 +157,51 @@ const navItems = computed<NavEntry[]>(() => {
   return items
 })
 
+/**
+ * Общие пункты — прижаты к низу компонента.
+ * Сепаратор перед ними показываем только если выше есть ролевые пункты.
+ */
+const sharedItems = computed<NavEntry[]>(() => {
+  const items: NavEntry[] = []
+  pushEntries(items, navItemsShared)
+
+  if (items.length && roleItems.value.length) {
+    items.unshift({ separator: true })
+  }
+
+  return items
+})
+
+/** Группы для шаблона: ролевые сверху, общие — внизу (mt-auto). */
+const menuGroups = computed(() => [
+  { key: 'role', items: roleItems.value, class: '' },
+  { key: 'shared', items: sharedItems.value, class: 'mt-auto pt-2' },
+])
+
+/** Текущий путь без завершающего слэша (кроме корня). */
+const activePath = computed(() => {
+  const path = route.path
+  return path.length > 1 ? path.replace(/\/+$/, '') : path
+})
+
+/** Активен ли пункт для текущего раута (совпадение или вложенный путь). */
+function isActive(to: string) {
+  if (to === '/') return activePath.value === '/'
+  const target = to.replace(/\/+$/, '')
+  return activePath.value === target || activePath.value.startsWith(`${target}/`)
+}
+
 // 🚀 Редирект с корня приложения (baseURL) на первую страницу из navItems
 watch(
-  navItems,
+  roleItems,
   (items) => {
     // Нас интересует только корень приложения: с baseURL='/app/'
     // useRoute().path для главной страницы возвращает '/'
     if (route.path !== '/' || items.length === 0) return
 
-    // Пропускаем общие пункты (Профиль/Приватность) — редиректим
-    // на первый «ролевой» пункт. Иначе при ещё не загруженных roles
-    // пользователя выкинет на /profile.
-    const sharedPaths = new Set(navItemsShared.map(i => i.to))
-    const firstRoleItem = items.find((i): i is NavItem => !isSeparator(i) && !sharedPaths.has(i.to))
+    // Редиректим на первый ролевой пункт. Если роли ещё не загружены,
+    // roleItems пуст, и пользователя не выкинет на /profile/personal.
+    const firstRoleItem = items.find((i): i is NavItem => !isSeparator(i))
 
     // Сепараторы не являются пунктами для редиректа
     if (!firstRoleItem) return
@@ -185,46 +214,63 @@ watch(
 
 
 <template>
-  <ul class="space-y-1 px-2">
-    <template
-      v-for="(entry, index) in navItems"
-      :key="isSeparator(entry) ? `separator-${index}` : entry.to"
+  <!--
+    Компонент всегда занимает 100% доступной высоты родителя.
+    Если пунктов больше, чем помещается на экране, появляется скроллбар.
+  -->
+  <div class="flex h-full flex-col overflow-y-auto">
+    <ul
+      v-for="group in menuGroups"
+      v-show="group.items.length"
+      :key="group.key"
+      class="space-y-1 px-2"
+      :class="group.class"
     >
-      <!-- Сепаратор: { separator: true } -->
-      <li
-        v-if="isSeparator(entry)"
-        class="py-1.5"
-        role="presentation"
+      <template
+        v-for="(entry, index) in group.items"
+        :key="isSeparator(entry) ? `${group.key}-separator-${index}` : entry.to"
       >
-        <USeparator v-bind="separatorProps(entry)" />
-      </li>
-
-      <!-- Пункт меню -->
-      <li v-else>
-        <NuxtLink
-          :to="entry.to"
-          class="flex items-center gap-3 px-3 py-2 rounded-md text-sm
-                 text-default hover:bg-elevated transition-colors"
-          :class="isIcons ? 'justify-center' : ''"
-          :title="isIcons ? entry.label : undefined"
+        <!-- Сепаратор: { separator: true } -->
+        <li
+          v-if="isSeparator(entry)"
+          class="py-1.5"
+          role="presentation"
         >
-          <!-- Основная иконка -->
-          <UIcon :name="entry.icon" class="w-5 h-5 shrink-0" />
+          <USeparator v-bind="separatorProps(entry)" />
+        </li>
 
-          <!-- Текст и замочек (показываем только если меню развернуто) -->
-          <template v-if="isExpanded">
-            <span class="truncate flex-1">{{ entry.label }}</span>
+        <!-- Пункт меню -->
+        <li v-else>
+          <NuxtLink
+            :to="entry.to"
+            class="flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors"
+            :class="[
+              isIcons ? 'justify-center' : '',
+              isActive(entry.to)
+                ? 'bg-primary/10 text-primary font-medium hover:bg-primary/15'
+                : 'text-default hover:bg-elevated'
+            ]"
+            :aria-current="isActive(entry.to) ? 'page' : undefined"
+            :title="isIcons ? entry.label : undefined"
+          >
+            <!-- Основная иконка -->
+            <UIcon :name="entry.icon" class="w-5 h-5 shrink-0" />
 
-            <!-- Иконка замочка для системных ролей -->
-            <UIcon
-              v-if="entry.isSystem"
-              name="i-lucide-lock"
-              class="w-3.5 h-3.5 text-muted shrink-0"
-              title="Системная роль"
-            />
-          </template>
-        </NuxtLink>
-      </li>
-    </template>
-  </ul>
+            <!-- Текст и замочек (показываем только если меню развернуто) -->
+            <template v-if="isExpanded">
+              <span class="truncate flex-1">{{ entry.label }}</span>
+
+              <!-- Иконка замочка для системных ролей -->
+              <UIcon
+                v-if="entry.isSystem"
+                name="i-lucide-lock"
+                class="w-3.5 h-3.5 text-muted shrink-0"
+                title="Системная роль"
+              />
+            </template>
+          </NuxtLink>
+        </li>
+      </template>
+    </ul>
+  </div>
 </template>

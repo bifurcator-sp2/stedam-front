@@ -2,8 +2,11 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount } from 'vue'
 import { useToast } from '#imports'
+import { createFaceLandmarkerTrackerClass } from '~/utils/webgazerFaceLandmarkerTracker'
 
 const toast = useToast()
+const config = useRuntimeConfig()
+const baseURL = config.app.baseURL as string
 
 const isOpen = ref(false)
 const isLoading = ref(false)
@@ -74,8 +77,10 @@ async function openModal() {
     await loadWebGazer()
     webgazerInstance = (window as any).webgazer
 
-    // ВАЖНО: Указываем путь к файлам MediaPipe
-    webgazerInstance.params.faceMeshSolutionPath = '/app/libs/webgazer/mediapipe/face_mesh'
+    // Вместо legacy Face Mesh подключаем свой трекер на FaceLandmarker (Tasks Vision).
+    webgazerInstance.addTrackerModule('faceLandmarker', createFaceLandmarkerTrackerClass(baseURL))
+    webgazerInstance.setTracker('faceLandmarker')
+    await webgazerInstance.getTracker().init()
 
     // Скрываем стандартные элементы WebGazer
     webgazerInstance.showVideoPreview(false)
@@ -161,8 +166,10 @@ function closeModal() {
       console.error('Ошибка при сохранении калибровки', e)
     }
 
+    const tracker = webgazerInstance.getTracker?.()
     webgazerInstance.clearGazeListener()
     webgazerInstance.end()
+    tracker?.close?.()
     webgazerInstance = null
   }
 }
@@ -203,7 +210,7 @@ onBeforeUnmount(() => {
             class="absolute inset-0 flex flex-col items-center justify-center gap-4 z-50 bg-slate-50/90 dark:bg-slate-900/90"
           >
             <UIcon name="i-lucide-loader-2" class="w-10 h-10 animate-spin text-primary" />
-            <p class="text-lg font-medium">Запуск камеры...</p>
+            <p class="text-lg font-medium">Запуск камеры и загрузка модели...</p>
           </div>
 
           <div v-else-if="isCalibrating" class="relative w-full h-full">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 
-import UserDataForm from "../components/forms/UserDataForm.vue";
+import UserDataForm from "~/components/forms/UserDataForm.vue";
 
 
 const title = "Профиль пользователя";
@@ -9,6 +9,7 @@ const description = "Stedam - Профиль пользователя"
 definePageMeta({
   layout: 'main',
   title: title,
+  alias: ['/personal']
 })
 
 useSeoMeta({

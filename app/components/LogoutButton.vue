@@ -25,7 +25,6 @@ const props = withDefaults(defineProps<Props>(), {
 const { logout } = useSanctumAuth()
 const user = useSanctumUser()
 const toast = useToast()
-const { disablePush } = useBrowserPush()
 
 
 const isLoading = ref(false)
@@ -35,10 +34,8 @@ async function handleLogout() {
 
   isLoading.value = true
   try {
-    // Снимаем push-подписку этого устройства, чтобы уведомления не приходили
-    // на устройство после выхода (см. docs/browser-push-spec.md §4.3).
-    await disablePush().catch(() => {})
-
+    // Push-подписку не снимаем: она останется на устройстве и при следующем
+    // входе под тем же аккаунтом продолжит работать.
     await logout()
 
     // Явно сбрасываем состояние пользователя

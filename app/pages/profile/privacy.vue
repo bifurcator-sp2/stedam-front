@@ -4,6 +4,7 @@ const toast = useToast()
 
 definePageMeta({
   layout: 'main',
+  alias: ['/privacy']
 })
 
 const title = computed(() => t('privacy.title'))

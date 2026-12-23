@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import type { FaceLandmarker, FaceLandmarkerResult } from '@mediapipe/tasks-vision'
+import { createFaceLandmarker } from '~/utils/faceLandmarker'
 
 const videoRef = ref<HTMLVideoElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -50,21 +52,6 @@ const rightEarBuf: number[] = []
 const H_THRESHOLD = 0.12
 const V_THRESHOLD = 0.12
 const EAR_THRESHOLD = 0.18
-
-function loadScript(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (document.querySelector(`script[src="${src}"]`)) {
-      resolve()
-      return
-    }
-    const script = document.createElement('script')
-    script.src = src
-    script.async = true
-    script.onload = () => resolve()
-    script.onerror = () => reject(new Error(`Failed to load ${src}`))
-    document.head.appendChild(script)
-  })
-}
 
 function getIrisCenter(landmarks: any[], indices: number[]) {
   let x = 0, y = 0
@@ -268,41 +255,25 @@ onMounted(async () => {
   if (!import.meta.client) return
   if (!videoRef.value || !canvasRef.value) return
 
-  await Promise.all([
-    loadScript(`${baseURL}mediapipe/face_mesh.js`),
-    loadScript(`${baseURL}mediapipe/camera_utils.js`),
-  ])
-
-  const FaceMesh = (window as any).FaceMesh
-  const Camera = (window as any).Camera
-
-  if (!FaceMesh || !Camera) {
-    console.error('MediaPipe libraries not loaded')
-    return
-  }
-
   const video = videoRef.value
   const canvas = canvasRef.value
-  const ctx = canvas.getContext('2d')!
+  const context = canvas.getContext('2d')
+  if (!context) return
+  const ctx: CanvasRenderingContext2D = context
 
-  const faceMesh = new FaceMesh({
-    locateFile: (file: string) => `${baseURL}mediapipe/${file}`,
-  })
+  let landmarker: FaceLandmarker | null = null
+  let stream: MediaStream | null = null
+  let frameTimer: number | null = null
+  let running = true
+  let lastTimestamp = 0
 
-  faceMesh.setOptions({
-    maxNumFaces: 1,
-    refineLandmarks: true,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  })
-
-  faceMesh.onResults((results: any) => {
+  function processResults(results: FaceLandmarkerResult) {
     canvas.width = video.videoWidth || 640
     canvas.height = video.videoHeight || 480
     ctx.clearRect(0, 0, canvas.width, canvas.height)
 
     // === Лицо не найдено ===
-    if (!results.multiFaceLandmarks?.length) {
+    if (!results.faceLandmarks?.length) {
       faceDetected.value = false
       leftEyeOpen.value = false
       rightEyeOpen.value = false
@@ -312,7 +283,7 @@ onMounted(async () => {
     }
 
     faceDetected.value = true
-    const landmarks = results.multiFaceLandmarks[0]
+    const landmarks = results.faceLandmarks[0]!
 
     // === Взгляд ===
     const left = getEyeRatio(landmarks, LEFT_IRIS, LEFT_EYE)
@@ -365,21 +336,63 @@ onMounted(async () => {
     drawEyeContour(landmarks, RIGHT_EYE_CONTOUR, rightEyeOpen.value ? 'lime' : 'red', !rightEyeOpen.value)
 
     drawGazeVisualization(ctx, canvas.width, canvas.height)
-  })
+  }
 
-  const camera = new Camera(video, {
-    onFrame: async () => {
-      await faceMesh.send({ image: video })
-    },
-    width: 640,
-    height: 480,
-  })
+  function scheduleFrame() {
+    if (!running || !landmarker) return
 
-  camera.start()
+    frameTimer = window.setTimeout(() => {
+      if (!running || !landmarker) return
+
+      if (video.readyState >= 2) {
+        try {
+          const timestamp = Math.max(performance.now(), lastTimestamp + 1)
+          lastTimestamp = timestamp
+          processResults(landmarker.detectForVideo(video, timestamp))
+        } catch {
+          // Пропускаем неудачный кадр.
+        }
+      }
+
+      scheduleFrame()
+    }, 80)
+  }
+
+  try {
+    landmarker = await createFaceLandmarker(baseURL)
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    })
+    video.muted = true
+    video.srcObject = stream
+    await video.play()
+  } catch (error) {
+    console.error('Не удалось запустить FaceLandmarker', error)
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop()
+      stream = null
+    }
+    video.srcObject = null
+    return
+  }
+
+  scheduleFrame()
 
   onBeforeUnmount(() => {
-    camera.stop?.()
-    faceMesh.close?.()
+    running = false
+    if (frameTimer !== null) window.clearTimeout(frameTimer)
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop()
+      stream = null
+    }
+    video.pause()
+    video.srcObject = null
+    try {
+      landmarker?.close()
+    } catch {
+      // close уже мог быть вызван.
+    }
   })
 })
 </script>

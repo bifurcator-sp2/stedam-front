@@ -171,7 +171,7 @@ function onCardDragEnd(): void {
     role="button"
     tabindex="0"
     :draggable="!disabled"
-    class="lesson-card group flex items-stretch w-full text-left rounded-lg border transition-colors select-none overflow-hidden border-l-4"
+    class="lesson-card group flex flex-col sm:flex-row sm:items-stretch w-full text-left rounded-lg border transition-colors select-none overflow-hidden border-l-4"
     :style="typeCssVars
       ? { ...typeCssVars, borderColor: 'var(--lesson-type-border)', backgroundColor: 'var(--lesson-type-bg)' }
       : undefined"
@@ -197,11 +197,11 @@ function onCardDragEnd(): void {
          Белая подложка под кнопкой, чтобы цвета кнопки не смешивались с фоном карточки. -->
     <div
       v-if="$slots.actions"
-      class="order-2 flex shrink-0 items-center px-2"
+      class="order-2 flex w-full shrink-0 items-center px-3 pb-3 sm:w-auto sm:px-2 sm:pb-0"
       @click.stop
       @dblclick.stop
     >
-      <div class="action-plate w-[145px] rounded-lg p-0.5">
+      <div class="action-plate w-full rounded-lg p-0.5 sm:w-[145px]">
         <slot
           name="actions"
           :lesson="lesson"
@@ -211,11 +211,11 @@ function onCardDragEnd(): void {
     </div>
 
     <div
-      class="order-1 flex-1 min-w-0 p-3.5 transition-opacity duration-200"
+      class="order-1 flex-1 min-w-0 p-3 sm:p-3.5 transition-opacity duration-200"
       :class="lesson.published ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'"
     >
       <!-- Верхняя строка: ID, счётчик блоков, дата -->
-      <div class="flex items-center gap-2 mb-1.5 text-[11px] font-mono text-[var(--ui-text-muted,#9ca3af)]">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1.5 text-[11px] font-mono text-[var(--ui-text-muted,#9ca3af)]">
         <span>#{{ lesson.id }}</span>
         <span class="text-[var(--ui-border,#e5e7eb)]">·</span>
         <span class="inline-flex items-center gap-1">
@@ -241,7 +241,7 @@ function onCardDragEnd(): void {
           <UIcon name="i-lucide-tag" class="w-3 h-3" />
           —
         </span>
-        <span class="ml-auto">{{ formatDate(lesson.created_at) }}</span>
+        <span class="ml-auto shrink-0">{{ formatDate(lesson.created_at) }}</span>
       </div>
 
       <!-- Хлебные крошки -->
@@ -262,7 +262,7 @@ function onCardDragEnd(): void {
           >
             <button
               type="button"
-              class="truncate max-w-[14rem] rounded px-0.5 -mx-0.5 hover:text-[var(--ui-primary,#3b82f6)] hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
+              class="truncate max-w-full sm:max-w-[14rem] rounded px-0.5 -mx-0.5 hover:text-[var(--ui-primary,#3b82f6)] hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
               :class="i === chain.length - 1
                 ? 'font-medium text-[var(--ui-text,#111827)]'
                 : ''"
@@ -285,7 +285,7 @@ function onCardDragEnd(): void {
 
       <!-- Название -->
       <div
-        class="text-sm font-medium mb-1"
+        class="text-sm font-medium mb-1 break-words"
         :class="lesson.title?.trim()
           ? 'text-[var(--ui-text,#111827)]'
           : 'text-[var(--ui-text-muted,#9ca3af)] italic'"
@@ -295,7 +295,7 @@ function onCardDragEnd(): void {
 
       <!-- Описание -->
       <div
-        class="text-xs leading-normal line-clamp-2"
+        class="text-xs leading-normal line-clamp-2 break-words"
         :class="lesson.description?.trim()
           ? 'text-[var(--ui-text-muted,#64748b)]'
           : 'text-[var(--ui-text-muted,#9ca3af)] italic'"

@@ -20,7 +20,7 @@ useHead({
   ],
   htmlAttrs: {
     lang: 'en',
-    //dir: direction,
+    dir: computed(() => direction.value),
   }
 })
 

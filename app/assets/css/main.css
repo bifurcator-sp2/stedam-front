@@ -1,6 +1,59 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
+/* ─── Локальные шрифты ────────────────────────────────────────────────────────
+   Public Sans (OFL) лежит в public/fonts/public-sans. @nuxt/fonts отключён
+   в nuxt.config.ts, поэтому сборка не обращается к Google Fonts/Fontshare.
+   Кириллицы в Public Sans нет — для неё остаётся системный fallback sans-serif. */
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-latin-wght-normal.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-latin-ext-wght-normal.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-vietnamese-wght-normal.woff2') format('woff2');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+@font-face {
+  font-family: 'Public Sans';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-latin-wght-italic.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Public Sans';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-latin-ext-wght-italic.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Public Sans';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/app/fonts/public-sans/public-sans-vietnamese-wght-italic.woff2') format('woff2');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+
 @source "../../../content/**/*";
 
 @plugin "@tailwindcss/typography";
@@ -56,3 +109,83 @@
 @source inline("pb-1 pb-2 pb-3 pb-4 pb-5 pb-6 pb-7 pb-8 pb-9 pb-10 pb-11 pb-12 pb-14 pb-16 pb-20 pb-24");
 @source inline("pl-1 pl-2 pl-3 pl-4 pl-5 pl-6 pl-7 pl-8 pl-9 pl-10 pl-11 pl-12 pl-14 pl-16 pl-20 pl-24");
 @source inline("pr-1 pr-2 pr-3 pr-4 pr-5 pr-6 pr-7 pr-8 pr-9 pr-10 pr-11 pr-12 pr-14 pr-16 pr-20 pr-24");
+
+/* ─── Уведомление об обновлении (@xiaobailong/web-update-notice-plugin) ────────
+   Плагин вставляет #update-notification с инлайновыми стилями (min-width: 340px,
+   padding: 32px, иконка 64px), из-за чего на телефоне попап занимает почти весь
+   экран. Инлайновые стили перебиваем через !important — правил без !important
+   у плагина нет. */
+#update-notification {
+  box-sizing: border-box !important;
+  width: min(340px, calc(100vw - 24px)) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  max-height: calc(100dvh - 24px) !important;
+  overflow-y: auto !important;
+  padding: 16px !important;
+  gap: 10px !important;
+  border-radius: 14px !important;
+}
+
+/* Круглая иконка 🚀 */
+#update-notification > div:first-child {
+  width: 40px !important;
+  height: 40px !important;
+  font-size: 20px !important;
+  line-height: 1 !important;
+}
+
+/* Блок с заголовком и описанием */
+#update-notification > div:nth-child(2) {
+  gap: 4px !important;
+}
+#update-notification > div:nth-child(2) > div:first-child {
+  font-size: 15px !important;
+  line-height: 1.25 !important;
+}
+#update-notification > div:nth-child(2) > div:last-child {
+  font-size: 12.5px !important;
+  line-height: 1.35 !important;
+}
+
+/* Кнопки «Позже» / «Обновить сейчас» */
+#update-cancel-btn,
+#update-confirm-btn {
+  padding: 8px 12px !important;
+  font-size: 13px !important;
+  line-height: 1.2 !important;
+  border-radius: 8px !important;
+}
+#update-notification > div:last-child {
+  gap: 8px !important;
+  margin-top: 4px !important;
+}
+
+/* На телефонах — компактная карточка у нижнего края вместо центрированного окна */
+@media (max-width: 640px) {
+  #update-notification {
+    top: auto !important;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+    left: 12px !important;
+    right: 12px !important;
+    transform: none !important;
+    width: auto !important;
+    padding: 14px !important;
+    gap: 8px !important;
+  }
+  #update-notification > div:first-child {
+    width: 32px !important;
+    height: 32px !important;
+    font-size: 16px !important;
+  }
+  #update-notification > div:nth-child(2) > div:first-child {
+    font-size: 14px !important;
+  }
+  #update-notification > div:nth-child(2) > div:last-child {
+    font-size: 12px !important;
+  }
+  #update-cancel-btn,
+  #update-confirm-btn {
+    min-height: 36px !important;
+  }
+}

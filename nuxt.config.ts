@@ -14,6 +14,13 @@ export default defineNuxtConfig({
     '@xiaobailong/web-update-notice-plugin/nuxt',
   ],
 
+  // Шрифты раздаём локально из public/fonts (@font-face в app/assets/css/main.css).
+  // Отключаем @nuxt/fonts, который @nuxt/ui подключает автоматически: иначе
+  // сборка ходит за метаданными в Google Fonts и Fontshare.
+  ui: {
+    fonts: false,
+  },
+
   // ⚠️ Приложение собирается как SPA (`ssr: false`) со статическим пресетом,
   // т.е. серверного эндпоинта `/api/_nuxt_icon` в production нет и иконки
   // тянутся в рантайме напрямую с https://api.iconify.design.
@@ -54,6 +61,9 @@ export default defineNuxtConfig({
         'lucide:clipboard-check',
         'lucide:users',
         'lucide:book-open',
+        'lucide:life-buoy',
+        'lucide:settings',
+        'lucide:log-out',
       ],
       sizeLimitKb: 512,
     },
