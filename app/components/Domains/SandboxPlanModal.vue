@@ -8,6 +8,7 @@ const props = defineProps<{
   plan: SandboxPlanDraft | null
   remainingLessons: number
   nextColorIndex: number
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +39,7 @@ function close(): void {
           :plan="props.plan"
           :remaining-lessons="props.remainingLessons"
           :next-color-index="props.nextColorIndex"
+          :disabled="props.disabled"
           @saved="emit('saved', $event)"
           @close="close"
         />

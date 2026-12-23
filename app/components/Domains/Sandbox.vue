@@ -2670,6 +2670,7 @@ onBeforeUnmount(() => {
       <SettingsPanel
         v-if="rightPanelKind === 'domain' && selectedDomain"
         :domain="selectedDomain"
+        disabled
         @updated="replaceDomain"
         @close="closeRightPanel"
       />

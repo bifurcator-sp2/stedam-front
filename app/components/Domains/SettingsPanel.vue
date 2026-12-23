@@ -96,6 +96,7 @@ interface SettingsValidationErrors {
 
 const props = defineProps<{
   domain: LearnDomain | null
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -953,7 +954,7 @@ function validateRulesForm(): boolean {
 
 async function save(): Promise<void> {
   const domain = currentDomain.value
-  if (!domain || saving.value) return
+  if (!domain || saving.value || props.disabled) return
 
   formError.value = null
   clearValidationErrors()
@@ -1078,717 +1079,723 @@ async function save(): Promise<void> {
         </div>
 
         <div
-          v-if="activeTab === 'general'"
+          :inert="props.disabled ? true : undefined"
+          :class="props.disabled ? 'opacity-60' : ''"
           class="space-y-4"
         >
-          <UFormField
-            label="Название"
-            required
+          <div
+            v-if="activeTab === 'general'"
+            class="space-y-4"
           >
-            <UInput
-              v-model="mainForm.title"
-              class="w-full"
-            />
-            <p
-              v-if="validationErrors.title"
-              class="mt-1 text-xs text-error"
+            <UFormField
+              label="Название"
+              required
             >
-              {{ validationErrors.title }}
-            </p>
-          </UFormField>
-
-          <UFormField
-            label="Описание"
-          >
-            <UTextarea
-              v-model="mainForm.description"
-              :rows="3"
-              class="w-full"
-            />
-          </UFormField>
-
-          <UFormField
-            label="Часовой пояс"
-            required
-          >
-            <USelectMenu
-              v-model="mainForm.timezone"
-              :items="timezoneOptions"
-              value-key="value"
-              label-key="label"
-              searchable
-              class="w-full"
-              :search-input="{ placeholder: 'Найти часовой пояс' }"
-            />
-            <p
-              v-if="validationErrors.timezone"
-              class="mt-1 text-xs text-error"
-            >
-              {{ validationErrors.timezone }}
-            </p>
-          </UFormField>
-        </div>
-
-        <div
-          v-else
-          class="space-y-5"
-        >
-          <p class="text-xs text-muted">
-            Время в окнах и расписании уроков — локальное время домена
-            ({{ mainForm.timezone || currentDomain?.timezone || '—' }}).
-          </p>
-
-          <section class="space-y-3 rounded-lg border border-default p-3">
-            <div>
-              <h3 class="text-sm font-semibold text-highlighted">
-                Лимиты
-                <span
-                  class="text-error"
-                  aria-hidden="true"
-                >*</span>
-              </h3>
-              <p class="text-xs text-muted">
-                Ограничения домена на количество занятий. Значение 0 означает «не учитывать»;
-                хотя бы один из лимитов должен быть больше 0.
+              <UInput
+                v-model="mainForm.title"
+                class="w-full"
+              />
+              <p
+                v-if="validationErrors.title"
+                class="mt-1 text-xs text-error"
+              >
+                {{ validationErrors.title }}
               </p>
-            </div>
+            </UFormField>
 
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <UFormField
-                label="Максимум часов в день"
-                help="От 0 до 12 (720 минут)"
-              >
-                <UInput
-                  v-model.number="maxHoursPerDay"
-                  type="number"
-                  min="0"
-                  max="12"
-                  step="1"
-                  class="w-full"
-                />
-                <p
-                  v-if="validationErrors.maxHours"
-                  class="mt-1 text-xs text-error"
-                >
-                  {{ validationErrors.maxHours }}
-                </p>
-              </UFormField>
-
-              <UFormField
-                label="Максимум уроков в день"
-                help="Целое число, 0 — не учитывать"
-              >
-                <UInput
-                  v-model.number="rulesForm.maxLessonsPerDay"
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="w-full"
-                />
-                <p
-                  v-if="validationErrors.maxLessonsPerDay"
-                  class="mt-1 text-xs text-error"
-                >
-                  {{ validationErrors.maxLessonsPerDay }}
-                </p>
-              </UFormField>
-
-              <UFormField
-                label="Максимум уроков в неделю"
-                help="Календарная неделя Пн–Вс, 0 — не учитывать"
-              >
-                <UInput
-                  v-model.number="rulesForm.maxLessonsPerWeek"
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="w-full"
-                />
-                <p
-                  v-if="validationErrors.maxLessonsPerWeek"
-                  class="mt-1 text-xs text-error"
-                >
-                  {{ validationErrors.maxLessonsPerWeek }}
-                </p>
-              </UFormField>
-            </div>
-
-            <p
-              v-if="validationErrors.limits"
-              class="text-xs text-error"
+            <UFormField
+              label="Описание"
             >
-              {{ validationErrors.limits }}
-            </p>
-          </section>
+              <UTextarea
+                v-model="mainForm.description"
+                :rows="3"
+                class="w-full"
+              />
+            </UFormField>
 
-          <section class="space-y-3 rounded-lg border border-default p-3">
-            <div>
-              <h3 class="text-sm font-semibold text-highlighted">
-                Периодичность
-              </h3>
-              <p class="text-xs text-muted">
-                Повторяемость расписания домена. При включённой периодичности используется
-                расписание уроков с перерывами, при выключенной — окна доступности.
-              </p>
-            </div>
-
-            <UCheckbox
-              v-model="rulesForm.periodical.enabled"
-              label="Периодичность включена"
-            />
-
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <UFormField label="Период">
-                <USelect
-                  v-model="rulesForm.periodical.period"
-                  :items="PERIOD_OPTIONS"
-                  value-key="value"
-                  label-key="label"
-                  class="w-full"
-                  :disabled="!rulesForm.periodical.enabled || multiWeekSchedule"
-                />
-              </UFormField>
-
-              <UFormField
-                label="Длина периода"
-                :help="rulesForm.periodical.period === 'week'
-                  ? 'Количество недель в цикле'
-                  : 'Длина цикла'"
+            <UFormField
+              label="Часовой пояс"
+              required
+            >
+              <USelectMenu
+                v-model="mainForm.timezone"
+                :items="timezoneOptions"
+                value-key="value"
+                label-key="label"
+                searchable
+                class="w-full"
+                :search-input="{ placeholder: 'Найти часовой пояс' }"
+              />
+              <p
+                v-if="validationErrors.timezone"
+                class="mt-1 text-xs text-error"
               >
-                <UInput
-                  v-model.number="rulesForm.periodical.periodLength"
-                  type="number"
-                  min="1"
-                  step="1"
-                  class="w-full"
-                  :disabled="!rulesForm.periodical.enabled"
-                />
-                <p
-                  v-if="validationErrors.periodLength"
-                  class="mt-1 text-xs text-error"
-                >
-                  {{ validationErrors.periodLength }}
-                </p>
-              </UFormField>
-            </div>
-          </section>
+                {{ validationErrors.timezone }}
+              </p>
+            </UFormField>
+          </div>
 
-          <section
-            v-if="!rulesForm.periodical.enabled"
-            class="space-y-3"
+          <div
+            v-else
+            class="space-y-5"
           >
-            <div class="flex items-start justify-between gap-2">
+            <p class="text-xs text-muted">
+              Время в окнах и расписании уроков — локальное время домена
+              ({{ mainForm.timezone || currentDomain?.timezone || '—' }}).
+            </p>
+
+            <section class="space-y-3 rounded-lg border border-default p-3">
               <div>
                 <h3 class="text-sm font-semibold text-highlighted">
-                  Доступность по дням недели
+                  Лимиты
+                  <span
+                    class="text-error"
+                    aria-hidden="true"
+                  >*</span>
                 </h3>
                 <p class="text-xs text-muted">
-                  Если не задано, используется базовый календарь.
+                  Ограничения домена на количество занятий. Значение 0 означает «не учитывать»;
+                  хотя бы один из лимитов должен быть больше 0.
                 </p>
               </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addAvailability"
+
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <UFormField
+                  label="Максимум часов в день"
+                  help="От 0 до 12 (720 минут)"
+                >
+                  <UInput
+                    v-model.number="maxHoursPerDay"
+                    type="number"
+                    min="0"
+                    max="12"
+                    step="1"
+                    class="w-full"
+                  />
+                  <p
+                    v-if="validationErrors.maxHours"
+                    class="mt-1 text-xs text-error"
+                  >
+                    {{ validationErrors.maxHours }}
+                  </p>
+                </UFormField>
+
+                <UFormField
+                  label="Максимум уроков в день"
+                  help="Целое число, 0 — не учитывать"
+                >
+                  <UInput
+                    v-model.number="rulesForm.maxLessonsPerDay"
+                    type="number"
+                    min="0"
+                    step="1"
+                    class="w-full"
+                  />
+                  <p
+                    v-if="validationErrors.maxLessonsPerDay"
+                    class="mt-1 text-xs text-error"
+                  >
+                    {{ validationErrors.maxLessonsPerDay }}
+                  </p>
+                </UFormField>
+
+                <UFormField
+                  label="Максимум уроков в неделю"
+                  help="Календарная неделя Пн–Вс, 0 — не учитывать"
+                >
+                  <UInput
+                    v-model.number="rulesForm.maxLessonsPerWeek"
+                    type="number"
+                    min="0"
+                    step="1"
+                    class="w-full"
+                  />
+                  <p
+                    v-if="validationErrors.maxLessonsPerWeek"
+                    class="mt-1 text-xs text-error"
+                  >
+                    {{ validationErrors.maxLessonsPerWeek }}
+                  </p>
+                </UFormField>
+              </div>
+
+              <p
+                v-if="validationErrors.limits"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.limits }}
+              </p>
+            </section>
+
+            <section class="space-y-3 rounded-lg border border-default p-3">
+              <div>
+                <h3 class="text-sm font-semibold text-highlighted">
+                  Периодичность
+                </h3>
+                <p class="text-xs text-muted">
+                  Повторяемость расписания домена. При включённой периодичности используется
+                  расписание уроков с перерывами, при выключенной — окна доступности.
+                </p>
+              </div>
+
+              <UCheckbox
+                v-model="rulesForm.periodical.enabled"
+                label="Периодичность включена"
               />
-            </div>
 
-            <p
-              v-if="validationErrors.availability"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.availability }}
-            </p>
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <UFormField label="Период">
+                  <USelect
+                    v-model="rulesForm.periodical.period"
+                    :items="PERIOD_OPTIONS"
+                    value-key="value"
+                    label-key="label"
+                    class="w-full"
+                    :disabled="!rulesForm.periodical.enabled || multiWeekSchedule"
+                  />
+                </UFormField>
 
-            <div
-              v-for="(row, index) in rulesForm.availability"
-              :key="index"
-              class="space-y-3 rounded-lg border border-default p-3"
+                <UFormField
+                  label="Длина периода"
+                  :help="rulesForm.periodical.period === 'week'
+                    ? 'Количество недель в цикле'
+                    : 'Длина цикла'"
+                >
+                  <UInput
+                    v-model.number="rulesForm.periodical.periodLength"
+                    type="number"
+                    min="1"
+                    step="1"
+                    class="w-full"
+                    :disabled="!rulesForm.periodical.enabled"
+                  />
+                  <p
+                    v-if="validationErrors.periodLength"
+                    class="mt-1 text-xs text-error"
+                  >
+                    {{ validationErrors.periodLength }}
+                  </p>
+                </UFormField>
+              </div>
+            </section>
+
+            <section
+              v-if="!rulesForm.periodical.enabled"
+              class="space-y-3"
             >
               <div class="flex items-start justify-between gap-2">
-                <DomainsWeekdayPicker v-model="row.weekdays" />
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Доступность по дням недели
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Если не задано, используется базовый календарь.
+                  </p>
+                </div>
                 <UButton
-                  icon="i-lucide-trash-2"
+                  icon="i-lucide-plus"
                   color="neutral"
-                  variant="ghost"
+                  variant="soft"
                   size="xs"
-                  square
-                  aria-label="Удалить правило доступности"
-                  @click="removeAvailability(index)"
+                  label="Добавить"
+                  @click="addAvailability"
                 />
               </div>
 
-              <div>
-                <p class="mb-1.5 text-xs font-medium text-muted">
-                  Окна времени
-                </p>
-                <DomainsWindowsEditor v-model="row.windows" />
-              </div>
-            </div>
-          </section>
-
-          <section
-            v-else
-            class="space-y-3 rounded-lg border border-default p-3"
-          >
-            <div>
-              <h3 class="text-sm font-semibold text-highlighted">
-                Расписание уроков
-              </h3>
-              <p class="text-xs text-muted">
-                Длительность уроков и перерыв после каждого. Одна неделя применяется
-                ко всем неделям цикла; несколько недель задают цикличность расписания.
-              </p>
               <p
-                v-if="hasLessonLimitWarnings"
-                class="mt-1.5 flex items-start gap-1.5 text-xs text-warning"
+                v-if="validationErrors.availability"
+                class="text-xs text-error"
               >
-                <UIcon
-                  name="i-lucide-triangle-alert"
-                  class="mt-0.5 size-3.5 shrink-0"
-                />
-                <span>Некоторые уроки выходят за лимиты домена — они отмечены предупреждением.</span>
+                {{ validationErrors.availability }}
               </p>
-            </div>
 
-            <div>
-              <p class="mb-1.5 text-xs font-medium text-muted">
-                Дни недели
-              </p>
-              <DomainsWeekdayPicker v-model="rulesForm.lessonSchedule.weekdays" />
-            </div>
-
-            <div
-              v-for="(week, weekIndex) in rulesForm.lessonSchedule.weeks"
-              :key="weekIndex"
-              class="space-y-3 rounded-lg border border-default p-3"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">
-                  Неделя {{ weekIndex + 1 }}
-                </h4>
-                <UButton
-                  icon="i-lucide-trash-2"
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  square
-                  aria-label="Удалить неделю"
-                  :disabled="rulesForm.lessonSchedule.weeks.length <= 1"
-                  @click="removeLessonWeek(weekIndex)"
-                />
-              </div>
-
-              <UFormField label="Начало уроков">
-                <UInput
-                  v-model="week.start_time"
-                  type="time"
-                  size="sm"
-                  class="w-32"
-                />
-              </UFormField>
-
-              <div class="space-y-2">
-                <div
-                  v-for="(lesson, lessonIndex) in week.lessons"
-                  :key="lessonIndex"
-                  class="flex flex-wrap items-end gap-2"
-                  :class="lessonLimitWarning(weekIndex, lessonIndex)
-                    ? 'rounded-md border border-warning/50 bg-warning/5 p-2'
-                    : ''"
-                >
-                  <UFormField label="Длительность, мин">
-                    <UInput
-                      v-model.number="lesson.duration"
-                      type="number"
-                      min="1"
-                      step="1"
-                      class="w-32"
-                    />
-                  </UFormField>
-
-                  <UFormField label="Перерыв после, мин">
-                    <UInput
-                      v-model.number="lesson.break"
-                      type="number"
-                      min="0"
-                      step="1"
-                      class="w-32"
-                    />
-                  </UFormField>
-
+              <div
+                v-for="(row, index) in rulesForm.availability"
+                :key="index"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <DomainsWeekdayPicker v-model="row.weekdays" />
                   <UButton
                     icon="i-lucide-trash-2"
                     color="neutral"
                     variant="ghost"
                     size="xs"
                     square
-                    aria-label="Удалить урок"
-                    :disabled="week.lessons.length <= 1"
-                    @click="removeLessonPeriod(weekIndex, lessonIndex)"
+                    aria-label="Удалить правило доступности"
+                    @click="removeAvailability(index)"
                   />
-
-                  <div
-                    v-if="lessonLimitWarning(weekIndex, lessonIndex)"
-                    class="flex basis-full items-start gap-1.5 text-xs text-warning"
-                  >
-                    <UIcon
-                      name="i-lucide-triangle-alert"
-                      class="mt-0.5 size-3.5 shrink-0"
-                    />
-                    <span>{{ lessonLimitWarning(weekIndex, lessonIndex) }}</span>
-                  </div>
                 </div>
 
+                <div>
+                  <p class="mb-1.5 text-xs font-medium text-muted">
+                    Окна времени
+                  </p>
+                  <DomainsWindowsEditor v-model="row.windows" />
+                </div>
+              </div>
+            </section>
+
+            <section
+              v-else
+              class="space-y-3 rounded-lg border border-default p-3"
+            >
+              <div>
+                <h3 class="text-sm font-semibold text-highlighted">
+                  Расписание уроков
+                </h3>
+                <p class="text-xs text-muted">
+                  Длительность уроков и перерыв после каждого. Одна неделя применяется
+                  ко всем неделям цикла; несколько недель задают цикличность расписания.
+                </p>
+                <p
+                  v-if="hasLessonLimitWarnings"
+                  class="mt-1.5 flex items-start gap-1.5 text-xs text-warning"
+                >
+                  <UIcon
+                    name="i-lucide-triangle-alert"
+                    class="mt-0.5 size-3.5 shrink-0"
+                  />
+                  <span>Некоторые уроки выходят за лимиты домена — они отмечены предупреждением.</span>
+                </p>
+              </div>
+
+              <div>
+                <p class="mb-1.5 text-xs font-medium text-muted">
+                  Дни недели
+                </p>
+                <DomainsWeekdayPicker v-model="rulesForm.lessonSchedule.weekdays" />
+              </div>
+
+              <div
+                v-for="(week, weekIndex) in rulesForm.lessonSchedule.weeks"
+                :key="weekIndex"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <h4 class="text-xs font-semibold uppercase tracking-wider text-muted">
+                    Неделя {{ weekIndex + 1 }}
+                  </h4>
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    square
+                    aria-label="Удалить неделю"
+                    :disabled="rulesForm.lessonSchedule.weeks.length <= 1"
+                    @click="removeLessonWeek(weekIndex)"
+                  />
+                </div>
+
+                <UFormField label="Начало уроков">
+                  <UInput
+                    v-model="week.start_time"
+                    type="time"
+                    size="sm"
+                    class="w-32"
+                  />
+                </UFormField>
+
+                <div class="space-y-2">
+                  <div
+                    v-for="(lesson, lessonIndex) in week.lessons"
+                    :key="lessonIndex"
+                    class="flex flex-wrap items-end gap-2"
+                    :class="lessonLimitWarning(weekIndex, lessonIndex)
+                      ? 'rounded-md border border-warning/50 bg-warning/5 p-2'
+                      : ''"
+                  >
+                    <UFormField label="Длительность, мин">
+                      <UInput
+                        v-model.number="lesson.duration"
+                        type="number"
+                        min="1"
+                        step="1"
+                        class="w-32"
+                      />
+                    </UFormField>
+
+                    <UFormField label="Перерыв после, мин">
+                      <UInput
+                        v-model.number="lesson.break"
+                        type="number"
+                        min="0"
+                        step="1"
+                        class="w-32"
+                      />
+                    </UFormField>
+
+                    <UButton
+                      icon="i-lucide-trash-2"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      square
+                      aria-label="Удалить урок"
+                      :disabled="week.lessons.length <= 1"
+                      @click="removeLessonPeriod(weekIndex, lessonIndex)"
+                    />
+
+                    <div
+                      v-if="lessonLimitWarning(weekIndex, lessonIndex)"
+                      class="flex basis-full items-start gap-1.5 text-xs text-warning"
+                    >
+                      <UIcon
+                        name="i-lucide-triangle-alert"
+                        class="mt-0.5 size-3.5 shrink-0"
+                      />
+                      <span>{{ lessonLimitWarning(weekIndex, lessonIndex) }}</span>
+                    </div>
+                  </div>
+
+                  <UButton
+                    icon="i-lucide-plus"
+                    color="neutral"
+                    variant="soft"
+                    size="xs"
+                    label="Добавить урок"
+                    @click="addLessonPeriod(weekIndex)"
+                  />
+                </div>
+              </div>
+
+              <UButton
+                icon="i-lucide-plus"
+                color="neutral"
+                variant="soft"
+                size="xs"
+                label="Добавить неделю"
+                :disabled="!canAddLessonWeek"
+                @click="addLessonWeek"
+              />
+
+              <p
+                v-if="!canAddLessonWeek && rulesForm.periodical.period !== 'week'"
+                class="text-xs text-muted"
+              >
+                Чтобы добавлять недели, выберите период «Неделя».
+              </p>
+
+              <p
+                v-else-if="!canAddLessonWeek"
+                class="text-xs text-muted"
+              >
+                Чтобы добавить неделю, увеличьте длину периода: она должна быть больше
+                числа уже описанных недель.
+              </p>
+
+              <p
+                v-if="validationErrors.lessonSchedule"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.lessonSchedule }}
+              </p>
+            </section>
+
+            <section class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Доступные диапазоны дат
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Дополнительно открывают даты и могут задать свои окна.
+                  </p>
+                </div>
                 <UButton
                   icon="i-lucide-plus"
                   color="neutral"
                   variant="soft"
                   size="xs"
-                  label="Добавить урок"
-                  @click="addLessonPeriod(weekIndex)"
+                  label="Добавить"
+                  @click="addAvailableDateRange"
                 />
               </div>
-            </div>
 
-            <UButton
-              icon="i-lucide-plus"
-              color="neutral"
-              variant="soft"
-              size="xs"
-              label="Добавить неделю"
-              :disabled="!canAddLessonWeek"
-              @click="addLessonWeek"
-            />
+              <p
+                v-if="validationErrors.availableDateRanges"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.availableDateRanges }}
+              </p>
 
-            <p
-              v-if="!canAddLessonWeek && rulesForm.periodical.period !== 'week'"
-              class="text-xs text-muted"
-            >
-              Чтобы добавлять недели, выберите период «Неделя».
-            </p>
+              <div
+                v-for="(row, index) in rulesForm.availableDateRanges"
+                :key="index"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <UFormField label="С">
+                    <DomainsDatePickerField
+                      v-model="row.from"
+                      :max-date="row.to ? addDaysToSandboxLocalDate(row.to, -1) : undefined"
+                    />
+                  </UFormField>
+                  <UFormField label="По">
+                    <DomainsDatePickerField
+                      v-model="row.to"
+                      :min-date="row.from ? addDaysToSandboxLocalDate(row.from, 1) : undefined"
+                    />
+                  </UFormField>
+                </div>
 
-            <p
-              v-else-if="!canAddLessonWeek"
-              class="text-xs text-muted"
-            >
-              Чтобы добавить неделю, увеличьте длину периода: она должна быть больше
-              числа уже описанных недель.
-            </p>
+                <UCheckbox
+                  v-model="row.withWindows"
+                  label="Задать окна времени"
+                />
 
-            <p
-              v-if="validationErrors.lessonSchedule"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.lessonSchedule }}
-            </p>
-          </section>
+                <DomainsWindowsEditor
+                  v-if="row.withWindows"
+                  v-model="row.windows"
+                />
 
-          <section class="space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-highlighted">
-                  Доступные диапазоны дат
-                </h3>
-                <p class="text-xs text-muted">
-                  Дополнительно открывают даты и могут задать свои окна.
-                </p>
-              </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addAvailableDateRange"
-              />
-            </div>
-
-            <p
-              v-if="validationErrors.availableDateRanges"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.availableDateRanges }}
-            </p>
-
-            <div
-              v-for="(row, index) in rulesForm.availableDateRanges"
-              :key="index"
-              class="space-y-3 rounded-lg border border-default p-3"
-            >
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <UFormField label="С">
-                  <DomainsDatePickerField
-                    v-model="row.from"
-                    :max-date="row.to ? addDaysToSandboxLocalDate(row.to, -1) : undefined"
+                <div class="flex justify-end">
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    label="Удалить диапазон"
+                    @click="removeAvailableDateRange(index)"
                   />
-                </UFormField>
-                <UFormField label="По">
-                  <DomainsDatePickerField
-                    v-model="row.to"
-                    :min-date="row.from ? addDaysToSandboxLocalDate(row.from, 1) : undefined"
-                  />
-                </UFormField>
+                </div>
               </div>
+            </section>
 
-              <UCheckbox
-                v-model="row.withWindows"
-                label="Задать окна времени"
-              />
-
-              <DomainsWindowsEditor
-                v-if="row.withWindows"
-                v-model="row.windows"
-              />
-
-              <div class="flex justify-end">
+            <section class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Исключения
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Открывают конкретную дату; при необходимости — с доп. окнами.
+                  </p>
+                </div>
                 <UButton
-                  icon="i-lucide-trash-2"
+                  icon="i-lucide-plus"
+                  color="neutral"
+                  variant="soft"
+                  size="xs"
+                  label="Добавить"
+                  @click="addException"
+                />
+              </div>
+
+              <p
+                v-if="validationErrors.exceptions"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.exceptions }}
+              </p>
+
+              <div
+                v-for="(row, index) in rulesForm.exceptions"
+                :key="index"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <UFormField label="Дата">
+                  <DomainsDatePickerField v-model="row.date" />
+                </UFormField>
+
+                <UCheckbox
+                  v-model="row.withWindows"
+                  label="Задать окна времени"
+                />
+
+                <DomainsWindowsEditor
+                  v-if="row.withWindows"
+                  v-model="row.windows"
+                />
+
+                <div class="flex justify-end">
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    label="Удалить исключение"
+                    @click="removeException(index)"
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Недоступные диапазоны дат
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Даты внутри диапазонов закрыты для планирования.
+                  </p>
+                </div>
+                <UButton
+                  icon="i-lucide-plus"
+                  color="neutral"
+                  variant="soft"
+                  size="xs"
+                  label="Добавить"
+                  @click="addUnavailableDateRange"
+                />
+              </div>
+
+              <p
+                v-if="validationErrors.unavailableDateRanges"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.unavailableDateRanges }}
+              </p>
+
+              <div
+                v-for="(row, index) in rulesForm.unavailableDateRanges"
+                :key="index"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <UFormField label="С">
+                    <DomainsDatePickerField
+                      v-model="row.from"
+                      :max-date="row.to ? addDaysToSandboxLocalDate(row.to, -1) : undefined"
+                    />
+                  </UFormField>
+                  <UFormField label="По">
+                    <DomainsDatePickerField
+                      v-model="row.to"
+                      :min-date="row.from ? addDaysToSandboxLocalDate(row.from, 1) : undefined"
+                    />
+                  </UFormField>
+                </div>
+
+                <div class="flex justify-end">
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    label="Удалить диапазон"
+                    @click="removeUnavailableDateRange(index)"
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Недоступные даты
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Конкретные закрытые даты.
+                  </p>
+                </div>
+                <UButton
+                  icon="i-lucide-plus"
+                  color="neutral"
+                  variant="soft"
+                  size="xs"
+                  label="Добавить"
+                  @click="addUnavailableDate"
+                />
+              </div>
+
+              <p
+                v-if="validationErrors.unavailableDates"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.unavailableDates }}
+              </p>
+
+              <div
+                v-for="(date, index) in rulesForm.unavailableDates"
+                :key="index"
+                class="flex items-center gap-2"
+              >
+                <div class="min-w-0 flex-1">
+                  <DomainsDatePickerField
+                    :model-value="date"
+                    @update:model-value="setUnavailableDate(index, $event)"
+                  />
+                </div>
+                <UButton
+                  icon="i-lucide-x"
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  label="Удалить диапазон"
-                  @click="removeAvailableDateRange(index)"
+                  square
+                  aria-label="Удалить дату"
+                  @click="removeUnavailableDate(index)"
                 />
               </div>
-            </div>
-          </section>
+            </section>
 
-          <section class="space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-highlighted">
-                  Исключения
-                </h3>
-                <p class="text-xs text-muted">
-                  Открывают конкретную дату; при необходимости — с доп. окнами.
-                </p>
-              </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addException"
-              />
-            </div>
-
-            <p
-              v-if="validationErrors.exceptions"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.exceptions }}
-            </p>
-
-            <div
-              v-for="(row, index) in rulesForm.exceptions"
-              :key="index"
-              class="space-y-3 rounded-lg border border-default p-3"
-            >
-              <UFormField label="Дата">
-                <DomainsDatePickerField v-model="row.date" />
-              </UFormField>
-
-              <UCheckbox
-                v-model="row.withWindows"
-                label="Задать окна времени"
-              />
-
-              <DomainsWindowsEditor
-                v-if="row.withWindows"
-                v-model="row.windows"
-              />
-
-              <div class="flex justify-end">
+            <section class="space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    Недоступные слоты
+                  </h3>
+                  <p class="text-xs text-muted">
+                    Слоты конкретной даты, которые нужно вычесть из доступности.
+                  </p>
+                </div>
                 <UButton
-                  icon="i-lucide-trash-2"
+                  icon="i-lucide-plus"
                   color="neutral"
-                  variant="ghost"
+                  variant="soft"
                   size="xs"
-                  label="Удалить исключение"
-                  @click="removeException(index)"
+                  label="Добавить"
+                  @click="addUnavailableSlot"
                 />
               </div>
-            </div>
-          </section>
 
-          <section class="space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-highlighted">
-                  Недоступные диапазоны дат
-                </h3>
-                <p class="text-xs text-muted">
-                  Даты внутри диапазонов закрыты для планирования.
-                </p>
-              </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addUnavailableDateRange"
-              />
-            </div>
+              <p
+                v-if="validationErrors.unavailableSlots"
+                class="text-xs text-error"
+              >
+                {{ validationErrors.unavailableSlots }}
+              </p>
 
-            <p
-              v-if="validationErrors.unavailableDateRanges"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.unavailableDateRanges }}
-            </p>
-
-            <div
-              v-for="(row, index) in rulesForm.unavailableDateRanges"
-              :key="index"
-              class="space-y-3 rounded-lg border border-default p-3"
-            >
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <UFormField label="С">
-                  <DomainsDatePickerField
-                    v-model="row.from"
-                    :max-date="row.to ? addDaysToSandboxLocalDate(row.to, -1) : undefined"
-                  />
+              <div
+                v-for="(row, index) in rulesForm.unavailableSlots"
+                :key="index"
+                class="space-y-3 rounded-lg border border-default p-3"
+              >
+                <UFormField label="Дата">
+                  <DomainsDatePickerField v-model="row.date" />
                 </UFormField>
-                <UFormField label="По">
-                  <DomainsDatePickerField
-                    v-model="row.to"
-                    :min-date="row.from ? addDaysToSandboxLocalDate(row.from, 1) : undefined"
+
+                <div>
+                  <p class="mb-1.5 text-xs font-medium text-muted">
+                    Окна времени
+                  </p>
+                  <DomainsWindowsEditor v-model="row.windows" />
+                </div>
+
+                <div class="flex justify-end">
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    label="Удалить слот"
+                    @click="removeUnavailableSlot(index)"
                   />
-                </UFormField>
+                </div>
               </div>
+            </section>
+          </div>
 
-              <div class="flex justify-end">
-                <UButton
-                  icon="i-lucide-trash-2"
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  label="Удалить диапазон"
-                  @click="removeUnavailableDateRange(index)"
-                />
-              </div>
-            </div>
-          </section>
-
-          <section class="space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-highlighted">
-                  Недоступные даты
-                </h3>
-                <p class="text-xs text-muted">
-                  Конкретные закрытые даты.
-                </p>
-              </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addUnavailableDate"
-              />
-            </div>
-
-            <p
-              v-if="validationErrors.unavailableDates"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.unavailableDates }}
-            </p>
-
-            <div
-              v-for="(date, index) in rulesForm.unavailableDates"
-              :key="index"
-              class="flex items-center gap-2"
-            >
-              <div class="min-w-0 flex-1">
-                <DomainsDatePickerField
-                  :model-value="date"
-                  @update:model-value="setUnavailableDate(index, $event)"
-                />
-              </div>
-              <UButton
-                icon="i-lucide-x"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                square
-                aria-label="Удалить дату"
-                @click="removeUnavailableDate(index)"
-              />
-            </div>
-          </section>
-
-          <section class="space-y-3">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <h3 class="text-sm font-semibold text-highlighted">
-                  Недоступные слоты
-                </h3>
-                <p class="text-xs text-muted">
-                  Слоты конкретной даты, которые нужно вычесть из доступности.
-                </p>
-              </div>
-              <UButton
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="soft"
-                size="xs"
-                label="Добавить"
-                @click="addUnavailableSlot"
-              />
-            </div>
-
-            <p
-              v-if="validationErrors.unavailableSlots"
-              class="text-xs text-error"
-            >
-              {{ validationErrors.unavailableSlots }}
-            </p>
-
-            <div
-              v-for="(row, index) in rulesForm.unavailableSlots"
-              :key="index"
-              class="space-y-3 rounded-lg border border-default p-3"
-            >
-              <UFormField label="Дата">
-                <DomainsDatePickerField v-model="row.date" />
-              </UFormField>
-
-              <div>
-                <p class="mb-1.5 text-xs font-medium text-muted">
-                  Окна времени
-                </p>
-                <DomainsWindowsEditor v-model="row.windows" />
-              </div>
-
-              <div class="flex justify-end">
-                <UButton
-                  icon="i-lucide-trash-2"
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  label="Удалить слот"
-                  @click="removeUnavailableSlot(index)"
-                />
-              </div>
-            </div>
-          </section>
+          <UAlert
+            v-if="formError"
+            color="error"
+            variant="subtle"
+            :title="formError"
+          />
         </div>
-
-        <UAlert
-          v-if="formError"
-          color="error"
-          variant="subtle"
-          :title="formError"
-        />
       </form>
     </div>
 
@@ -1806,7 +1813,7 @@ async function save(): Promise<void> {
         icon="i-lucide-save"
         label="Сохранить"
         :loading="saving"
-        :disabled="!canSave"
+        :disabled="props.disabled || !canSave"
         @click="save"
       />
     </div>
