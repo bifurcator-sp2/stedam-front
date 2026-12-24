@@ -1835,20 +1835,6 @@ function clearScenario(): void {
   schedulePreview(0)
 }
 
-function planDateTime(iso: string | null | undefined): string {
-  return formatSandboxDateTime(iso, displayTimeZone.value)
-}
-
-function planEntryDate(plan: SandboxPlanDraft): string {
-  const result = resultPlanByKey.value[plan.key]
-  return planDateTime(result?.date_from ?? plan.dateFrom)
-}
-
-function planEndDate(plan: SandboxPlanDraft): string {
-  const result = resultPlanByKey.value[plan.key]
-  return result?.date_to ? planDateTime(result.date_to) : '—'
-}
-
 function replaceDomain(updated: LearnDomain): void {
   if (personalDomain.value?.id === updated.id) personalDomain.value = updated
   if (teacherDomain.value?.id === updated.id) teacherDomain.value = updated
@@ -1953,6 +1939,7 @@ onBeforeUnmount(() => {
     :main-title="mainTitle"
     :right-title="rightPanelTitle"
     :display-right="rightPanelVisible"
+    :mobile-right-drawer="true"
     :display-viewport-selector="false"
     :default-left-width="320"
     :min-left-width="260"
@@ -1960,6 +1947,7 @@ onBeforeUnmount(() => {
     :default-right-width="460"
     :min-right-width="360"
     :max-right-width="900"
+    @right-close="closeRightPanel"
   >
     <template #left>
       <div class="space-y-3 p-3">
@@ -2200,30 +2188,7 @@ onBeforeUnmount(() => {
           </div>
         </UCard>
 
-        <UCard v-else-if="domains.length === 0">
-          <div class="flex flex-col items-center gap-3 py-8 text-center">
-            <UIcon
-              name="i-lucide-flask-conical"
-              class="size-8 text-muted"
-            />
-            <div class="space-y-1">
-              <p class="text-sm font-medium text-highlighted">
-                Нет доступных доменов
-              </p>
-              <p class="text-sm text-muted">
-                Для песочницы нужен доступный личный или учительский домен.
-              </p>
-            </div>
-            <UButton
-              to="/domains"
-              label="Перейти к доменам"
-              color="neutral"
-              variant="soft"
-            />
-          </div>
-        </UCard>
-
-        <template v-else>
+        <template v-else-if="domains.length > 0">
           <UCard
             :ui="{ root: 'overflow-visible' }"
             style="overflow: visible"
@@ -2383,51 +2348,6 @@ onBeforeUnmount(() => {
                   />
                 </template>
               </UAlert>
-
-              <div
-                v-if="previewResult && workspace.plans.length > 0"
-                class="grid grid-cols-1 gap-2 sm:grid-cols-2"
-              >
-                <div
-                  v-for="plan in workspace.plans"
-                  :key="plan.key"
-                  class="rounded-md border p-2 text-xs"
-                  :class="(planErrors[plan.key] || resultPlanByKey[plan.key]?.status === 'error')
-                    ? 'border-error'
-                    : 'border-default'"
-                >
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="size-2.5 shrink-0 rounded-full"
-                      :style="{ backgroundColor: planColor(plan.colorIndex) }"
-                      aria-hidden="true"
-                    />
-                    <span class="min-w-0 truncate font-medium text-highlighted">
-                      {{ plan.title }}
-                    </span>
-                  </div>
-                  <div class="mt-1 text-muted">
-                    {{ resultPlanByKey[plan.key]?.scheduled_lessons ?? 0 }} /
-                    {{ plan.lessonsCount }} уроков
-                    · {{ planEntryDate(plan) }}
-                    <template v-if="resultPlanByKey[plan.key]?.date_to">
-                      → {{ planEndDate(plan) }}
-                    </template>
-                  </div>
-                  <p
-                    v-if="resultPlanByKey[plan.key]?.status === 'error'"
-                    class="mt-1 text-error"
-                  >
-                    {{ resultPlanByKey[plan.key]?.error?.message ?? 'План не удалось разместить' }}
-                  </p>
-                  <p
-                    v-else-if="planErrors[plan.key]"
-                    class="mt-1 text-error"
-                  >
-                    {{ planErrors[plan.key] }}
-                  </p>
-                </div>
-              </div>
 
               <div
                 v-if="previewResult && scheduleView === 'grid'"

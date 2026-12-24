@@ -682,6 +682,7 @@ watch(selectedDomainId, (domainId) => {
     right-title="Настройки домена"
     :display-left="true"
     :display-right="settingsPanelVisible"
+    :mobile-right-drawer="true"
     :display-viewport-selector="false"
     :default-left-width="320"
     :min-left-width="260"
@@ -689,6 +690,7 @@ watch(selectedDomainId, (domainId) => {
     :default-right-width="460"
     :min-right-width="360"
     :max-right-width="900"
+    @right-close="closeSettings"
   >
     <template #left>
       <div class="space-y-3 p-3">
@@ -880,18 +882,7 @@ watch(selectedDomainId, (domainId) => {
 
     <template #main>
       <div class="space-y-4 p-4 sm:p-6">
-        <div
-          v-if="!selectedDomain"
-          class="flex flex-col items-center justify-center gap-3 py-16 text-center text-sm text-muted"
-        >
-          <UIcon
-            name="i-lucide-calendar-days"
-            class="size-10 opacity-30"
-          />
-          <p>Выберите домен в левой панели, чтобы открыть его расписание</p>
-        </div>
-
-        <template v-else>
+        <template v-if="selectedDomain">
           <div
             v-if="plansLoading || (scheduleLoading && !scheduleDomain)"
             class="space-y-3"
