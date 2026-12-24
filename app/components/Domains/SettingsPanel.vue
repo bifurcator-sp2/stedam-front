@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import type { DateValue } from '@internationalized/date'
+import { parseDate } from '@internationalized/date'
 import type {
   DomainDateRange,
   DomainException,
+  DomainHolidaySet,
   DomainPeriodicalRules,
   DomainPeriodicityPeriod,
   DomainScheduleRules,
@@ -61,6 +64,7 @@ interface SubjectForm {
 }
 
 interface RulesFormState {
+  holidays: string[]
   maxMinutesPerDay: number
   maxLessonsPerDay: number
   maxLessonsPerWeek: number
@@ -106,6 +110,7 @@ const emit = defineEmits<{
 
 const api = useApi()
 const toast = useToast()
+const { locale } = useI18n()
 
 const activeTab = ref<SettingsTab>('general')
 const loading = ref(false)
@@ -115,6 +120,11 @@ const validationErrors = reactive<SettingsValidationErrors>({})
 const saving = ref(false)
 
 const currentDomain = ref<LearnDomain | null>(null)
+
+const holidaySets = ref<DomainHolidaySet[]>([])
+const holidaySetsLoading = ref(false)
+const holidaySetsError = ref<string | null>(null)
+const holidayCalendarOpen = ref(false)
 
 const WEEKDAY_ORDER: WeekdayCode[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
 
@@ -152,6 +162,7 @@ let loadSeq = 0
 
 function createEmptyRulesForm(): RulesFormState {
   return {
+    holidays: [],
     maxMinutesPerDay: 720,
     maxLessonsPerDay: 0,
     maxLessonsPerWeek: 0,
@@ -312,6 +323,10 @@ function rulesToForm(source: unknown): RulesFormState {
     ? rules.unavailable_dates.filter((date): date is string => typeof date === 'string')
     : []
 
+  const holidays: string[] = Array.isArray(rules.holidays)
+    ? rules.holidays.filter((date): date is string => typeof date === 'string')
+    : []
+
   const unavailableSlots: UnavailableSlotForm[] = toRecordArray(rules.unavailable_slots).map(row => ({
     date: toStringValue(row.date),
     windows: toTimeWindows(row.windows)
@@ -352,6 +367,7 @@ function rulesToForm(source: unknown): RulesFormState {
     : 1
 
   return {
+    holidays,
     maxMinutesPerDay,
     maxLessonsPerDay,
     maxLessonsPerWeek,
@@ -415,6 +431,13 @@ function formToRules(): DomainScheduleRules {
     .filter(Boolean)
   if (unavailableDates.length > 0) {
     rules.unavailable_dates = unavailableDates
+  }
+
+  const holidays = rulesForm.holidays
+    .map(date => date.trim())
+    .filter(Boolean)
+  if (holidays.length > 0) {
+    rules.holidays = Array.from(new Set(holidays))
   }
 
   if (rulesForm.unavailableSlots.length > 0) {
@@ -518,6 +541,35 @@ watch(() => props.domain?.id, (id) => {
   formError.value = null
   void loadDomain()
 }, { immediate: true })
+
+async function loadHolidaySets(): Promise<void> {
+  holidaySetsLoading.value = true
+  holidaySetsError.value = null
+
+  try {
+    const response = await api.get<{ data?: DomainHolidaySet[] } | DomainHolidaySet[]>(
+      '/schedule/holiday-sets',
+      { silent: true }
+    )
+    const items = Array.isArray(response) ? response : response?.data ?? []
+    holidaySets.value = Array.isArray(items)
+      ? items.filter((item): item is DomainHolidaySet => (
+          Boolean(item)
+          && typeof item.key === 'string'
+          && typeof item.title === 'string'
+          && Array.isArray(item.dates)
+        ))
+      : []
+  } catch (error: unknown) {
+    holidaySetsError.value = getApiErrorMessage(error, 'Не удалось загрузить наборы праздников')
+  } finally {
+    holidaySetsLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void loadHolidaySets()
+})
 
 const isPersonal = computed(() => currentDomain.value?.type === 'personal')
 
@@ -629,6 +681,76 @@ function setUnavailableDate(index: number, value: string): void {
 function removeUnavailableDate(index: number): void {
   rulesForm.unavailableDates.splice(index, 1)
 }
+
+function formatHolidayDateValue(value: DateValue): string {
+  return `${String(value.year).padStart(4, '0')}-${String(value.month).padStart(2, '0')}-${String(value.day).padStart(2, '0')}`
+}
+
+function isRecurringHoliday(date: string): boolean {
+  return /^\d{2}-\d{2}$/.test(date)
+}
+
+function holidayDateLabel(date: string): string {
+  if (isRecurringHoliday(date)) {
+    const [month, day] = date.split('-')
+    return `${day}.${month}`
+  }
+  return formatSandboxLocalDate(date)
+}
+
+function holidayTitleFor(date: string): string | null {
+  const key = isRecurringHoliday(date) ? date : date.slice(5)
+  for (const set of holidaySets.value) {
+    const match = set.dates.find(item => item.date === key)
+    if (match?.title) return match.title
+  }
+  return null
+}
+
+function isHolidaySetApplied(set: DomainHolidaySet): boolean {
+  return set.dates.length > 0 && set.dates.every(item => rulesForm.holidays.includes(item.date))
+}
+
+function toggleHolidaySet(set: DomainHolidaySet, enabled: boolean | string): void {
+  if (set.dates.length === 0) return
+
+  if (enabled === true || enabled === 'true') {
+    for (const item of set.dates) {
+      if (!rulesForm.holidays.includes(item.date)) {
+        rulesForm.holidays.push(item.date)
+      }
+    }
+    return
+  }
+
+  const setDates = new Set(set.dates.map(item => item.date))
+  rulesForm.holidays = rulesForm.holidays.filter(date => !setDates.has(date))
+}
+
+function removeHoliday(index: number): void {
+  rulesForm.holidays.splice(index, 1)
+}
+
+const explicitHolidayDates = computed<DateValue[]>({
+  get() {
+    const dates: DateValue[] = []
+    for (const date of rulesForm.holidays) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue
+      try {
+        dates.push(parseDate(date))
+      } catch {
+        // ignore malformed legacy value
+      }
+    }
+    return dates
+  },
+  set(values) {
+    const list = Array.isArray(values) ? values : []
+    const recurring = rulesForm.holidays.filter(date => isRecurringHoliday(date))
+    const explicit = Array.from(new Set(list.map(formatHolidayDateValue))).sort((a, b) => a.localeCompare(b))
+    rulesForm.holidays = [...recurring, ...explicit]
+  }
+})
 
 function addUnavailableSlot(): void {
   rulesForm.unavailableSlots.push({
@@ -1729,6 +1851,147 @@ async function save(): Promise<void> {
                   aria-label="Удалить дату"
                   @click="removeUnavailableDate(index)"
                 />
+              </div>
+            </section>
+
+            <section class="space-y-3">
+              <div>
+                <h3 class="text-sm font-semibold text-highlighted">
+                  Праздники
+                </h3>
+                <p class="text-xs text-muted">
+                  Праздничные дни закрывают домен. Примените готовый набор или выберите даты вручную.
+                </p>
+              </div>
+
+              <div class="space-y-2">
+                <p class="text-xs font-medium text-muted">
+                  Наборы праздников
+                </p>
+                <div
+                  v-if="holidaySetsLoading"
+                  class="space-y-1.5"
+                >
+                  <USkeleton class="h-5 w-2/3" />
+                  <USkeleton class="h-5 w-1/2" />
+                </div>
+                <div
+                  v-else-if="holidaySetsError"
+                  class="flex flex-wrap items-center gap-2 text-xs text-error"
+                >
+                  <span>{{ holidaySetsError }}</span>
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    label="Повторить"
+                    @click="loadHolidaySets"
+                  />
+                </div>
+                <p
+                  v-else-if="holidaySets.length === 0"
+                  class="text-xs text-muted"
+                >
+                  Наборы праздников не найдены.
+                </p>
+                <div
+                  v-else
+                  class="space-y-2"
+                >
+                  <div
+                    v-for="set in holidaySets"
+                    :key="set.key"
+                    class="flex items-start justify-between gap-2"
+                  >
+                    <UCheckbox
+                      :model-value="isHolidaySetApplied(set)"
+                      :label="set.title"
+                      :disabled="set.dates.length === 0"
+                      @update:model-value="toggleHolidaySet(set, $event)"
+                    />
+                    <span class="mt-0.5 shrink-0 text-[11px] text-muted">
+                      {{ set.dates.length > 0 ? `${set.dates.length} дат` : 'нет фиксированных дат' }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <UPopover
+                    v-model:open="holidayCalendarOpen"
+                    :ui="{ content: 'z-[60]' }"
+                  >
+                    <UButton
+                      icon="i-lucide-calendar-plus"
+                      color="neutral"
+                      variant="soft"
+                      size="xs"
+                      label="Выбрать даты на календаре"
+                    />
+                    <template #content>
+                      <div class="space-y-3 p-3">
+                        <UCalendar
+                          v-model="explicitHolidayDates"
+                          multiple
+                          :locale="locale"
+                          class="p-2"
+                        />
+                        <div class="flex justify-end">
+                          <UButton
+                            size="sm"
+                            label="Готово"
+                            @click="holidayCalendarOpen = false"
+                          />
+                        </div>
+                      </div>
+                    </template>
+                  </UPopover>
+                  <span class="text-[11px] text-muted">
+                    Отдельные даты — по календарю, ежегодные — из наборов.
+                  </span>
+                </div>
+
+                <div
+                  v-if="rulesForm.holidays.length > 0"
+                  class="space-y-1"
+                >
+                  <div
+                    v-for="(date, index) in rulesForm.holidays"
+                    :key="date + '-' + index"
+                    class="flex items-center gap-2 rounded-md border border-default px-2 py-1.5"
+                  >
+                    <span class="min-w-0 flex-1 truncate text-xs text-highlighted">
+                      {{ holidayDateLabel(date) }}
+                      <template v-if="holidayTitleFor(date)">
+                        — {{ holidayTitleFor(date) }}
+                      </template>
+                    </span>
+                    <UBadge
+                      v-if="isRecurringHoliday(date)"
+                      color="neutral"
+                      variant="subtle"
+                      size="sm"
+                    >
+                      ежегодно
+                    </UBadge>
+                    <UButton
+                      icon="i-lucide-x"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      square
+                      aria-label="Удалить праздник"
+                      @click="removeHoliday(index)"
+                    />
+                  </div>
+                </div>
+                <p
+                  v-else
+                  class="text-xs text-muted"
+                >
+                  Праздники не выбраны.
+                </p>
               </div>
             </section>
 

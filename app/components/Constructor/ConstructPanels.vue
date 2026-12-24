@@ -89,6 +89,11 @@ function onPointerMove(e: PointerEvent) {
   }
 }
 
+function suppressClickAfterResize(event: MouseEvent): void {
+  event.stopPropagation()
+  event.preventDefault()
+}
+
 function endResize() {
   if (!resizing.value) return
 
@@ -97,6 +102,13 @@ function endResize() {
   const root = document.documentElement
   root.style.cursor = ''
   root.style.userSelect = ''
+
+  // После ресайза браузер может сгенерировать click на элементе под курсором.
+  // Гасим его, чтобы он не считался кликом снаружи панели.
+  window.addEventListener('click', suppressClickAfterResize, { capture: true, once: true })
+  window.setTimeout(() => {
+    window.removeEventListener('click', suppressClickAfterResize, { capture: true })
+  }, 0)
 }
 
 onMounted(() => {
@@ -306,12 +318,14 @@ defineExpose({
 
       <!-- === ЛЕВЫЙ РЕСАЙЗЕР === -->
       <div
-        class="group relative w-full min-w-0 overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
+        data-panel-resizer="left"
+        class="group relative w-full min-w-0 cursor-col-resize overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
         :class="[
           { 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'left' },
           { 'pointer-events-none': !props.displayLeft }
         ]"
         @pointerdown="startResize('left', $event)"
+        @click.stop
       >
         <div
           class="w-0.5 h-8 rounded-sm transition-colors pointer-events-none"
@@ -476,12 +490,14 @@ defineExpose({
 
       <!-- === ПРАВЫЙ РЕСАЙЗЕР === -->
       <div
-        class="group relative w-full min-w-0 overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
+        data-panel-resizer="right"
+        class="group relative w-full min-w-0 cursor-col-resize overflow-hidden bg-transparent flex items-center justify-center transition-colors select-none touch-none hover:bg-[var(--ui-primary,#3b82f6)] before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:cursor-col-resize before:z-[1] before:content-['']"
         :class="[
           { 'bg-[var(--ui-primary,#3b82f6)]': resizing === 'right' },
           { 'pointer-events-none': !props.displayRight }
         ]"
         @pointerdown="startResize('right', $event)"
+        @click.stop
       >
         <div
           class="w-0.5 h-8 rounded-sm transition-colors pointer-events-none"

@@ -35,6 +35,17 @@ export interface DomainUnavailableSlot {
   windows: TimeWindow[]
 }
 
+export interface DomainHolidayDate {
+  date: string
+  title: string
+}
+
+export interface DomainHolidaySet {
+  key: string
+  title: string
+  dates: DomainHolidayDate[]
+}
+
 export interface DomainSubjectRule {
   object: string
   object_id: number
@@ -85,6 +96,7 @@ export interface DomainScheduleRules {
     max_lessons_per_week?: number
   }
   subjects?: DomainSubjectRule[]
+  holidays?: string[]
 }
 
 export interface LearnDomain {

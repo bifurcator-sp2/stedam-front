@@ -37,12 +37,16 @@ export interface SandboxPlanDraft {
   colorIndex: number
 }
 
+export type SandboxViewPeriod = 'today-tomorrow' | 'today-week-end' | 'current-month' | 'custom'
+
 export interface SandboxWorkspace {
   version: 1
   /** YYYY-MM-DD, локальная дата домена. */
   viewFrom: string
   /** YYYY-MM-DD, локальная дата домена. */
   viewTo: string
+  /** Выбранный способ задания периода отображения. */
+  viewMode: SandboxViewPeriod
   plans: SandboxPlanDraft[]
   colorCursor: number
 }
@@ -84,6 +88,8 @@ export interface SandboxPreviewResponse {
 
 export interface SandboxDay {
   date: string
+  holiday?: boolean
+  holiday_title?: string | null
   slots: SandboxSlot[]
 }
 

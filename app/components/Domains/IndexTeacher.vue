@@ -37,6 +37,17 @@ const scheduleDomain = ref<ScheduleMatrixDomain | null>(null)
 const scheduleLoading = ref(false)
 const scheduleError = ref<string | null>(null)
 const scheduleWeekStart = ref('')
+const hoveredCalendarRowKey = ref<string | null>(null)
+
+interface ScheduleCalendarCell {
+  day: ScheduleMatrixDay
+  slot: ScheduleMatrixSlot | null
+}
+
+interface ScheduleCalendarRow {
+  start: string
+  cells: ScheduleCalendarCell[]
+}
 
 const courseTitles = reactive<Record<number, string>>({})
 const pendingCourseTitles = new Set<number>()
@@ -134,6 +145,56 @@ const scheduleDays = computed<ScheduleMatrixDay[]>(() => {
   }))
 })
 
+const isPeriodicalDomain = computed(() => {
+  return selectedDomain.value?.rules?.periodical?.enabled === true
+})
+
+const scheduleCalendarDays = computed<ScheduleMatrixDay[]>(() => {
+  if (!scheduleWeekStart.value) return []
+
+  const byDate = new Map(
+    (scheduleDomain.value?.days ?? []).map(day => [day.date, day] as const)
+  )
+  const planId = selectedPlanId.value
+
+  return Array.from({ length: WEEK_DAYS }, (_, index) => {
+    const date = addDaysToSandboxLocalDate(scheduleWeekStart.value, index)
+    const day = byDate.get(date)
+    if (!day) return { date, slots: [] }
+
+    if (planId === null) return day
+
+    return {
+      date: day.date,
+      slots: day.slots.map(slot => ({
+        ...slot,
+        entries: slot.entries.filter(entry => entry.plane_schedule_id === planId)
+      }))
+    }
+  })
+})
+
+const scheduleCalendarRows = computed<ScheduleCalendarRow[]>(() => {
+  const days = scheduleCalendarDays.value
+  const times = new Set<string>()
+
+  for (const day of days) {
+    for (const slot of day.slots) {
+      if (slot.start_local) times.add(slot.start_local)
+    }
+  }
+
+  return Array.from(times)
+    .sort((a, b) => a.localeCompare(b))
+    .map(start => ({
+      start,
+      cells: days.map(day => ({
+        day,
+        slot: day.slots.find(slot => slot.start_local === start) ?? null
+      }))
+    }))
+})
+
 const hasScheduleEntries = computed(() => {
   return scheduleDays.value.some(day => day.slots.some(slot => slot.entries.length > 0))
 })
@@ -145,6 +206,51 @@ function courseTitle(courseId: number): string {
 function entryTitle(entry: ScheduleMatrixEntry): string {
   const plan = plansById.value.get(entry.plane_schedule_id)
   return courseTitle(plan?.object_id ?? entry.object_id)
+}
+
+let slotScrollTimer: ReturnType<typeof setInterval> | null = null
+let slotScrollElement: HTMLElement | null = null
+
+function stopSlotAutoScroll(): void {
+  if (slotScrollTimer) {
+    clearInterval(slotScrollTimer)
+    slotScrollTimer = null
+  }
+  slotScrollElement = null
+}
+
+function onSlotContentEnter(event: MouseEvent): void {
+  const element = event.currentTarget
+  if (!(element instanceof HTMLElement)) return
+
+  const overflow = element.scrollWidth - element.clientWidth
+  if (overflow <= 0) return
+
+  stopSlotAutoScroll()
+  slotScrollElement = element
+
+  if (element.scrollLeft >= overflow - 1) element.scrollLeft = 0
+
+  slotScrollTimer = setInterval(() => {
+    const target = slotScrollElement
+    if (!target) return
+
+    const maxScroll = target.scrollWidth - target.clientWidth
+    target.scrollLeft = Math.min(target.scrollLeft + 30, maxScroll)
+    if (target.scrollLeft >= maxScroll) stopSlotAutoScroll()
+  }, 50)
+}
+
+function onSlotContentLeave(event: MouseEvent): void {
+  const element = event.currentTarget
+  stopSlotAutoScroll()
+  if (element instanceof HTMLElement) {
+    element.scrollTo({ left: 0, behavior: 'smooth' })
+  }
+}
+
+function slotRowKey(weekKey: string, start: string): string {
+  return `${weekKey}:${start}`
 }
 
 function openSlotConflict(dayDate: string, slot: ScheduleMatrixSlot): void {
@@ -478,6 +584,7 @@ let pointerDownInPanelContext = false
 
 function isPanelContextTarget(target: Element): boolean {
   if (target.closest('[data-domain-row]')) return true
+  if (target.closest('[data-panel-resizer]')) return true
   if (target.closest('.cursor-col-resize')) return true
   if (isInsideRightPanel(target)) return true
   if (target.closest(PANEL_OVERLAY_SELECTOR)) return true
@@ -496,7 +603,7 @@ function onDocumentClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (event.detail > 0 && pointerDownInPanelContext) return
+  if (pointerDownInPanelContext) return
   if (isPanelContextTarget(target)) return
 
   closeSettings()
@@ -512,6 +619,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSlotAutoScroll()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onDocumentClick)
 })
@@ -911,83 +1019,208 @@ watch(selectedDomainId, (domainId) => {
                   На этой неделе занятий нет
                 </div>
 
-                <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  <div
-                    v-for="day in scheduleDays"
-                    :key="day.date"
-                    class="rounded-lg border p-3"
-                    :class="day.date === todayLocal
-                      ? 'border-primary/40 bg-primary/5'
-                      : 'border-default'"
-                  >
-                    <div class="flex items-baseline justify-between gap-2">
-                      <span class="text-sm font-semibold text-highlighted">
-                        {{ sandboxWeekdayLabel(day.date) }}
-                      </span>
-                      <span class="text-xs text-muted">
-                        {{ formatSandboxLocalDate(day.date) }}
-                      </span>
-                    </div>
-
+                <template v-if="isPeriodicalDomain">
+                  <div class="overflow-hidden">
                     <div
-                      v-if="day.slots.length === 0"
-                      class="mt-2 text-xs text-muted"
-                    >
-                      Нет занятий
-                    </div>
-
-                    <div
-                      v-else
-                      class="mt-2 space-y-2"
+                      class="grid grid-cols-[64px_repeat(7,minmax(0,1fr))]"
+                      @mouseleave="hoveredCalendarRowKey = null"
                     >
                       <div
-                        v-for="slot in day.slots"
-                        :key="slot.start"
-                        class="rounded-md border p-2"
-                        :class="slot.conflict
-                          ? 'border-warning/60 bg-warning/5'
-                          : 'border-default'"
+                        class="border-b border-r border-default px-2 py-2"
+                        @mouseover="hoveredCalendarRowKey = null"
+                      />
+                      <div
+                        v-for="(day, dayIndex) in scheduleCalendarDays"
+                        :key="day.date"
+                        class="border-b border-default px-2 py-2"
+                        :class="dayIndex === scheduleCalendarDays.length - 1 ? '' : 'border-r'"
+                        @mouseover="hoveredCalendarRowKey = null"
                       >
-                        <div class="flex items-center justify-between gap-2">
-                          <div class="text-[11px] font-mono text-muted">
-                            {{ slot.start_local }}–{{ slot.end_local }}
-                          </div>
-                          <button
-                            v-if="slot.conflict"
-                            type="button"
-                            class="inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
-                            title="Конфликт в слоте"
-                            aria-label="Конфликт в слоте"
-                            @click.stop="openSlotConflict(day.date, slot)"
+                        <div class="flex min-w-0 items-baseline gap-1">
+                          <span
+                            class="shrink-0 text-[10px]"
+                            :class="isSandboxWeekend(day.date) ? 'text-error' : 'text-muted'"
                           >
-                            <UIcon
-                              name="i-lucide-triangle-alert"
-                              class="size-3.5"
-                            />
-                          </button>
+                            {{ sandboxWeekdayLabel(day.date) }}
+                          </span>
+                          <span
+                            class="shrink-0 text-sm font-bold leading-none"
+                            :class="isSandboxWeekend(day.date) ? 'text-error' : 'text-highlighted'"
+                          >
+                            {{ sandboxDateParts(day.date).day }}
+                          </span>
+                          <span class="truncate text-[10px] text-muted">
+                            {{ sandboxDateParts(day.date).rest }}
+                          </span>
+                        </div>
+                      </div>
+
+                      <template
+                        v-for="(row, rowIndex) in scheduleCalendarRows"
+                        :key="row.start"
+                      >
+                        <div
+                          class="border-r border-default px-2 py-1 text-right font-mono text-[11px] tabular-nums text-muted transition-colors"
+                          :class="[
+                            rowIndex === scheduleCalendarRows.length - 1 ? '' : 'border-b',
+                            hoveredCalendarRowKey === slotRowKey('week', row.start) ? 'bg-elevated/50' : ''
+                          ]"
+                          @mouseover="hoveredCalendarRowKey = slotRowKey('week', row.start)"
+                        >
+                          {{ row.start }}
                         </div>
                         <div
-                          v-for="entry in slot.entries"
-                          :key="slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
-                          class="mt-1.5 flex items-start gap-1.5"
+                          v-for="(cell, cellIndex) in row.cells"
+                          :key="cell.day.date"
+                          class="min-w-0 border-default p-1 transition-colors"
+                          :class="[
+                            cellIndex === row.cells.length - 1 ? '' : 'border-r',
+                            rowIndex === scheduleCalendarRows.length - 1 ? '' : 'border-b',
+                            hoveredCalendarRowKey === slotRowKey('week', row.start) ? 'bg-elevated/50' : ''
+                          ]"
+                          @mouseover="hoveredCalendarRowKey = slotRowKey('week', row.start)"
                         >
-                          <span
-                            class="mt-1 size-2 shrink-0 rounded-full bg-primary"
-                            aria-hidden="true"
-                          />
-                          <div class="min-w-0">
-                            <div class="truncate text-xs font-medium text-highlighted">
-                              {{ entryTitle(entry) }}
+                          <div
+                            v-if="cell.slot && cell.slot.entries.length > 0"
+                            class="flex min-w-0 items-start gap-1"
+                          >
+                            <div
+                              data-slot-scroll
+                              class="min-w-0 flex-1 space-y-1 overflow-x-auto"
+                              @mouseenter="onSlotContentEnter"
+                              @mouseleave="onSlotContentLeave"
+                            >
+                              <div
+                                v-for="entry in cell.slot.entries"
+                                :key="cell.slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
+                                class="flex w-max min-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-default/50 bg-elevated/20 px-1.5 py-1 text-xs"
+                              >
+                                <span
+                                  class="size-2 shrink-0 rounded-full bg-primary"
+                                  aria-hidden="true"
+                                />
+                                <span class="font-medium text-highlighted">
+                                  {{ entryTitle(entry) }}
+                                </span>
+                                <span class="text-[11px] text-muted">
+                                  · урок #{{ entry.lesson_id }}
+                                </span>
+                              </div>
                             </div>
-                            <div class="text-[11px] text-muted">
-                              Урок #{{ entry.lesson_id }}
+                            <button
+                              v-if="cell.slot.conflict"
+                              type="button"
+                              class="shrink-0 inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
+                              title="Конфликт в слоте"
+                              aria-label="Конфликт в слоте"
+                              @click.stop="openSlotConflict(cell.day.date, cell.slot)"
+                            >
+                              <UIcon
+                                name="i-lucide-triangle-alert"
+                                class="size-3.5"
+                              />
+                            </button>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="scheduleCalendarRows.length === 0"
+                    class="mt-2 text-center text-xs text-muted"
+                  >
+                    Нет уроков
+                  </div>
+                </template>
+
+                <template v-else>
+                  <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                    <div
+                      v-for="day in scheduleDays"
+                      :key="day.date"
+                      class="rounded-xl border p-2"
+                      :class="day.date === todayLocal
+                        ? 'border-primary/40 bg-primary/5'
+                        : 'border-default/60'"
+                    >
+                      <div class="flex items-baseline justify-between gap-2">
+                        <span class="text-sm font-semibold text-highlighted">
+                          {{ sandboxWeekdayLabel(day.date) }}
+                        </span>
+                        <span class="text-xs text-muted">
+                          {{ formatSandboxLocalDate(day.date) }}
+                        </span>
+                      </div>
+
+                      <div
+                        v-if="day.slots.length === 0"
+                        class="mt-2 text-xs text-muted"
+                      >
+                        Нет занятий
+                      </div>
+
+                      <div
+                        v-else
+                        class="mt-2 space-y-2"
+                      >
+                        <div
+                          v-for="slot in day.slots"
+                          :key="slot.start"
+                          class="rounded-md border p-1.5"
+                          :class="slot.conflict
+                            ? 'border-warning/60 bg-warning/5'
+                            : 'border-default/50 bg-elevated/20'"
+                        >
+                          <div class="flex items-center justify-between gap-2">
+                            <div class="text-[11px] font-mono text-muted">
+                              {{ slot.start_local }}–{{ slot.end_local }}
+                            </div>
+                            <button
+                              v-if="slot.conflict"
+                              type="button"
+                              class="inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
+                              title="Конфликт в слоте"
+                              aria-label="Конфликт в слоте"
+                              @click.stop="openSlotConflict(day.date, slot)"
+                            >
+                              <UIcon
+                                name="i-lucide-triangle-alert"
+                                class="size-3.5"
+                              />
+                            </button>
+                          </div>
+                          <div
+                            v-if="slot.entries.length > 0"
+                            data-slot-scroll
+                            class="mt-1.5 space-y-1.5 overflow-x-auto"
+                            @mouseenter="onSlotContentEnter"
+                            @mouseleave="onSlotContentLeave"
+                          >
+                            <div
+                              v-for="entry in slot.entries"
+                              :key="slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
+                              class="flex w-max min-w-full items-start gap-1.5 whitespace-nowrap"
+                            >
+                              <span
+                                class="mt-1 size-2 shrink-0 rounded-full bg-primary"
+                                aria-hidden="true"
+                              />
+                              <div class="min-w-0">
+                                <div class="text-xs font-medium text-highlighted">
+                                  {{ entryTitle(entry) }}
+                                </div>
+                                <div class="text-[11px] text-muted">
+                                  Урок #{{ entry.lesson_id }}
+                                </div>
+                              </div>
                             </div>
                           </div>
                         </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                </template>
               </template>
             </template>
           </template>
@@ -1058,5 +1291,15 @@ watch(selectedDomainId, (domainId) => {
  */
 [data-domains-panels] :deep(main > header > div:last-child) {
   grid-column: 3;
+}
+
+[data-slot-scroll] {
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+[data-slot-scroll]::-webkit-scrollbar {
+  display: none;
 }
 </style>

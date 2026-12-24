@@ -14,6 +14,7 @@ import type {
   SandboxPreviewResponse,
   SandboxSlot,
   SandboxSlotEntry,
+  SandboxViewPeriod,
   SandboxWorkspace,
   SlotExplanationEntry,
   SlotExplanationResponse
@@ -29,7 +30,50 @@ interface GridWeek {
   days: GridDay[]
 }
 
+interface CalendarSlotCell {
+  day: GridDay
+  slot: SandboxSlot | null
+}
+
+interface CalendarRow {
+  start: string
+  cells: CalendarSlotCell[]
+}
+
+interface CalendarWeek {
+  week: GridWeek
+  rows: CalendarRow[]
+}
+
 type ScheduleView = 'grid' | 'gantt'
+
+const DAY_GRID_CLASSES: Record<number, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-1 sm:grid-cols-2',
+  3: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3',
+  4: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-4',
+  5: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5',
+  6: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6',
+  7: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7'
+}
+
+function slotRowKey(weekKey: string, start: string): string {
+  return `${weekKey}:${start}`
+}
+
+function dayGridClass(count: number): string {
+  const normalized = Math.min(7, Math.max(1, count))
+  return DAY_GRID_CLASSES[normalized] ?? 'grid-cols-1'
+}
+
+const WEEKDAY_HEADERS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+
+const VIEW_PERIOD_OPTIONS: Array<{ label: string, value: SandboxViewPeriod }> = [
+  { label: 'Сегодня и завтра', value: 'today-tomorrow' },
+  { label: 'Сегодня и до конца недели', value: 'today-week-end' },
+  { label: 'Текущий месяц', value: 'current-month' },
+  { label: 'Выбор диапазона', value: 'custom' }
+]
 
 interface GanttRow {
   id: string
@@ -105,7 +149,16 @@ const domainsLoading = ref(true)
 const queryWarning = ref<string | null>(null)
 
 const selectedDomainId = ref<number | null>(null)
-const workspace = reactive<SandboxWorkspace>(createSandboxDefaultWorkspace('UTC'))
+const hoveredCalendarRowKey = ref<string | null>(null)
+const isMobile = useMediaQuery('(max-width: 767.98px)')
+
+function defaultViewPeriod(): Exclude<SandboxViewPeriod, 'custom'> {
+  return isMobile.value ? 'today-tomorrow' : 'today-week-end'
+}
+
+const workspace = reactive<SandboxWorkspace>(
+  createSandboxDefaultWorkspace('UTC', defaultViewPeriod())
+)
 
 const rightPanelKind = ref<'domain' | 'plan' | null>(null)
 const rightPanelOpen = ref(false)
@@ -181,6 +234,16 @@ const selectedDomain = computed<LearnDomain | null>(() => {
 const selectedPlan = computed<SandboxPlanDraft | null>(() => {
   if (!selectedPlanKey.value) return null
   return workspace.plans.find(plan => plan.key === selectedPlanKey.value) ?? null
+})
+
+const viewModeModel = computed<SandboxViewPeriod>({
+  get: () => workspace.viewMode ?? 'custom',
+  set: mode => applyViewPeriodMode(mode)
+})
+
+const viewRangeModel = computed<{ from: string, to: string }>({
+  get: () => ({ from: workspace.viewFrom, to: workspace.viewTo }),
+  set: range => onViewRangeChange(range)
 })
 
 const rightPanelVisible = computed(() => {
@@ -319,8 +382,15 @@ const explanationDescription = computed<string>(() => {
   return ''
 })
 
+const usesFullWeekCalendar = computed(() => (
+  workspace.viewMode === 'current-month' || workspace.viewMode === 'custom'
+))
+
 const weeks = computed<GridWeek[]>(() => {
-  const days = previewResult.value?.days ?? []
+  const showFullWeeks = usesFullWeekCalendar.value
+  const days = (previewResult.value?.days ?? []).filter(day => (
+    workspace.viewMode !== 'today-week-end' || day.slots.length > 0 || day.holiday === true
+  ))
   const byDate = new Map<string, SandboxDay>()
   const weekStarts = new Set<string>()
 
@@ -332,7 +402,6 @@ const weeks = computed<GridWeek[]>(() => {
   return Array.from(weekStarts)
     .sort((a, b) => a.localeCompare(b))
     .map((start) => {
-      const end = addDaysToSandboxLocalDate(start, 6)
       const weekDays: GridDay[] = []
 
       for (let offset = 0; offset < 7; offset += 1) {
@@ -340,17 +409,44 @@ const weeks = computed<GridWeek[]>(() => {
         const day = byDate.get(date)
         if (day) {
           weekDays.push(day)
-        } else {
+        } else if (showFullWeeks) {
           weekDays.push({ date, slots: [], placeholder: true })
         }
       }
 
+      const firstDate = weekDays[0]?.date ?? start
+      const lastDate = weekDays[weekDays.length - 1]?.date ?? start
+
       return {
         key: start,
-        label: `${formatSandboxLocalDate(start)} — ${formatSandboxLocalDate(end)}`,
+        label: `${formatSandboxLocalDate(firstDate)} — ${formatSandboxLocalDate(lastDate)}`,
         days: weekDays
       }
     })
+})
+
+const calendarWeeks = computed<CalendarWeek[]>(() => {
+  return weeks.value.map((week) => {
+    const times = new Set<string>()
+
+    for (const day of week.days) {
+      for (const slot of day.slots) {
+        if (slot.start_local) times.add(slot.start_local)
+      }
+    }
+
+    const rows = Array.from(times)
+      .sort((a, b) => a.localeCompare(b))
+      .map(start => ({
+        start,
+        cells: week.days.map(day => ({
+          day,
+          slot: day.slots.find(slot => slot.start_local === start) ?? null
+        }))
+      }))
+
+    return { week, rows }
+  })
 })
 
 const ganttData = computed<GanttData>(() => {
@@ -737,7 +833,7 @@ function persistWorkspace(): void {
 }
 
 function readWorkspace(domain: LearnDomain): SandboxWorkspace {
-  const fallback = createSandboxDefaultWorkspace(domain.timezone)
+  const fallback = createSandboxDefaultWorkspace(domain.timezone, defaultViewPeriod())
   hasLocalDraft = false
   if (!import.meta.client) return fallback
 
@@ -952,10 +1048,7 @@ function orderedEntries(entries: SandboxSlotEntry[]): SandboxSlotEntry[] {
 function entryStyle(entry: SandboxSlotEntry): Record<string, string> | undefined {
   if (entry.kind !== 'sandbox') return undefined
   const color = planColor(workspacePlanByKey.value[entry.plan_key]?.colorIndex ?? 0)
-  return {
-    borderColor: color,
-    backgroundColor: `${color}1F`
-  }
+  return { color }
 }
 
 function planRulesObject(plan: SandboxPlanDraft): SandboxPlanRulesV1 | null {
@@ -1166,6 +1259,49 @@ const dragHoverKeys = computed<Set<string>>(() => {
   return new Set((targetSlots ?? []).map(slot => slot.start))
 })
 
+let slotScrollTimer: ReturnType<typeof setInterval> | null = null
+let slotScrollElement: HTMLElement | null = null
+
+function stopSlotAutoScroll(): void {
+  if (slotScrollTimer) {
+    clearInterval(slotScrollTimer)
+    slotScrollTimer = null
+  }
+  slotScrollElement = null
+}
+
+function onSlotContentEnter(event: MouseEvent): void {
+  const element = event.currentTarget
+  if (!(element instanceof HTMLElement)) return
+
+  const overflow = element.scrollWidth - element.clientWidth
+  if (overflow <= 0) return
+
+  stopSlotAutoScroll()
+  slotScrollElement = element
+
+  if (element.scrollLeft >= overflow - 1) {
+    element.scrollLeft = 0
+  }
+
+  slotScrollTimer = setInterval(() => {
+    const target = slotScrollElement
+    if (!target) return
+
+    const maxScroll = target.scrollWidth - target.clientWidth
+    target.scrollLeft = Math.min(target.scrollLeft + 30, maxScroll)
+    if (target.scrollLeft >= maxScroll) stopSlotAutoScroll()
+  }, 50)
+}
+
+function onSlotContentLeave(event: MouseEvent): void {
+  const element = event.currentTarget
+  stopSlotAutoScroll()
+  if (element instanceof HTMLElement) {
+    element.scrollTo({ left: 0, behavior: 'smooth' })
+  }
+}
+
 function clearDragState(): void {
   dragPayload.value = null
   dragHoverStartKey.value = null
@@ -1277,8 +1413,8 @@ function validateWorkspaceForRequest(): string | null {
   if (!isValidSandboxLocalDate(workspace.viewFrom) || !isValidSandboxLocalDate(workspace.viewTo)) {
     return 'Укажите корректный период отображения'
   }
-  if (workspace.viewFrom >= workspace.viewTo) {
-    return 'Дата начала периода должна быть раньше даты окончания'
+  if (workspace.viewFrom > workspace.viewTo) {
+    return 'Дата начала периода не может быть позже даты окончания'
   }
 
   const windowDays = sandboxDaysBetween(workspace.viewFrom, workspace.viewTo)
@@ -1572,14 +1708,23 @@ async function runPreview(): Promise<void> {
   }
 }
 
-function onViewFromChange(value: string): void {
-  workspace.viewFrom = value
+function applyViewPeriodMode(mode: SandboxViewPeriod): void {
+  workspace.viewMode = mode
+
+  if (mode !== 'custom') {
+    const range = resolveSandboxViewPeriod(selectedDomain.value?.timezone ?? 'UTC', mode)
+    workspace.viewFrom = range.viewFrom
+    workspace.viewTo = range.viewTo
+  }
+
   persistWorkspace()
-  schedulePreview(400)
+  if (mode !== 'custom') schedulePreview(400)
 }
 
-function onViewToChange(value: string): void {
-  workspace.viewTo = value
+function onViewRangeChange(range: { from: string, to: string }): void {
+  workspace.viewFrom = range.from
+  workspace.viewTo = range.to
+  workspace.viewMode = 'custom'
   persistWorkspace()
   schedulePreview(400)
 }
@@ -1677,10 +1822,11 @@ function clearScenario(): void {
   }
 
   hasLocalDraft = false
-  const fallback = createSandboxDefaultWorkspace(domain.timezone)
+  const fallback = createSandboxDefaultWorkspace(domain.timezone, defaultViewPeriod())
   workspace.version = 1
   workspace.viewFrom = fallback.viewFrom
   workspace.viewTo = fallback.viewTo
+  workspace.viewMode = fallback.viewMode
   workspace.plans = []
   workspace.colorCursor = 0
   selectedPlanKey.value = null
@@ -1733,6 +1879,7 @@ function isPanelContextTarget(target: Element): boolean {
   if (target.closest('[data-panel-trigger]')) return true
   if (target.closest('[data-domain-row]')) return true
   if (target.closest('[data-plan-row]')) return true
+  if (target.closest('[data-panel-resizer]')) return true
   if (target.closest('.cursor-col-resize')) return true
   if (isInsideRightPanel(target)) return true
   if (target.closest(PANEL_OVERLAY_SELECTOR)) return true
@@ -1750,7 +1897,7 @@ function onPanelOutsideClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
 
-  if (event.detail > 0 && pointerDownInPanelContext) return
+  if (pointerDownInPanelContext) return
   if (isPanelContextTarget(target)) return
 
   closeRightPanel()
@@ -1781,6 +1928,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  stopSlotAutoScroll()
   document.removeEventListener('click', closeGanttTickTooltip)
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onPanelOutsideClick)
@@ -2076,33 +2224,39 @@ onBeforeUnmount(() => {
         </UCard>
 
         <template v-else>
-          <UCard>
+          <UCard
+            :ui="{ root: 'overflow-visible' }"
+            style="overflow: visible"
+          >
             <template #header>
               <div class="space-y-3">
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
                   <div class="flex flex-wrap items-end gap-3">
-                    <UFormField label="Период с">
-                      <div class="w-40">
-                        <DomainsDatePickerField
-                          :model-value="workspace.viewFrom"
-                          :max-date="workspace.viewTo ? addDaysToSandboxLocalDate(workspace.viewTo, -1) : undefined"
-                          aria-label="Дата начала периода отображения"
-                          @update:model-value="onViewFromChange"
+                    <UFormField label="Период">
+                      <div class="w-64">
+                        <USelect
+                          v-model="viewModeModel"
+                          :items="VIEW_PERIOD_OPTIONS"
+                          value-key="value"
+                          label-key="label"
+                          class="w-full"
                         />
                       </div>
                     </UFormField>
-                    <UFormField label="по">
-                      <div class="w-40">
-                        <DomainsDatePickerField
-                          :model-value="workspace.viewTo"
-                          :min-date="workspace.viewFrom ? addDaysToSandboxLocalDate(workspace.viewFrom, 1) : undefined"
-                          aria-label="Дата окончания периода отображения"
-                          @update:model-value="onViewToChange"
+                    <UFormField
+                      v-if="viewModeModel === 'custom'"
+                      label="Диапазон"
+                    >
+                      <div class="w-72">
+                        <DomainsDateRangePickerField
+                          v-model="viewRangeModel"
+                          aria-label="Выбрать диапазон дат отображения"
                         />
                       </div>
                     </UFormField>
                     <p class="pb-1.5 text-xs text-muted">
-                      Локальные даты домена {{ selectedDomain?.timezone ?? '' }}
+                      {{ formatSandboxLocalDate(workspace.viewFrom) }} — {{ formatSandboxLocalDate(workspace.viewTo) }}
+                      <span class="ml-1">· Локальные даты домена {{ selectedDomain?.timezone ?? '' }}</span>
                     </p>
                   </div>
 
@@ -2306,162 +2460,374 @@ onBeforeUnmount(() => {
                     блок, а последнего урока — только этот урок.
                   </p>
 
-                  <div
-                    v-for="week in weeks"
-                    :key="week.key"
-                  >
-                    <div class="mb-2 text-xs font-medium text-muted">
-                      {{ week.label }}
+                  <template v-if="isPeriodicalDomain">
+                    <div
+                      v-if="usesFullWeekCalendar"
+                      class="grid sticky top-0 z-10 border-b border-default bg-[var(--ui-bg,#ffffff)]"
+                      :style="{ gridTemplateColumns: '64px repeat(7, minmax(0, 1fr))' }"
+                    >
+                      <div />
+                      <div
+                        v-for="weekday in WEEKDAY_HEADERS"
+                        :key="weekday"
+                        class="px-2 py-1 text-left text-[11px] font-bold"
+                        :class="weekday === 'Сб' || weekday === 'Вс' ? 'text-error' : 'text-muted'"
+                      >
+                        {{ weekday }}
+                      </div>
                     </div>
 
-                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7">
+                    <div
+                      v-for="calendar in calendarWeeks"
+                      :key="calendar.week.key"
+                    >
                       <div
-                        v-for="day in week.days"
-                        :key="day.date"
-                        class="min-w-0 rounded-lg border p-2"
-                        :class="day.placeholder
-                          ? 'border-dashed border-default bg-elevated/20'
-                          : 'border-default'"
+                        v-if="!usesFullWeekCalendar"
+                        class="mb-2 text-xs font-medium text-muted"
                       >
-                        <template v-if="day.placeholder">
-                          <div class="mb-2 text-xs font-semibold text-muted">
-                            {{ formatSandboxLocalDate(day.date) }}, {{ sandboxWeekdayLabel(day.date) }}
-                          </div>
-                          <div class="flex min-h-20 items-center justify-center rounded-md border border-dashed border-default p-2 text-center text-xs text-muted">
-                            Вне периода
-                          </div>
-                        </template>
+                        {{ calendar.week.label }}
+                      </div>
 
+                      <div class="overflow-hidden">
                         <div
-                          v-if="!day.placeholder"
-                          class="mb-2 text-xs font-semibold text-highlighted"
-                        >
-                          {{ formatSandboxLocalDate(day.date) }}, {{ sandboxWeekdayLabel(day.date) }}
-                        </div>
-
-                        <div
-                          v-if="!day.placeholder && day.slots.length === 0"
-                          class="text-xs text-muted"
-                        >
-                          Нет доступных слотов
-                        </div>
-
-                        <div
-                          v-else-if="!day.placeholder"
-                          class="space-y-1.5"
+                          class="grid"
+                          :style="{ gridTemplateColumns: `64px repeat(${calendar.week.days.length}, minmax(0, 1fr))` }"
+                          @mouseleave="hoveredCalendarRowKey = null"
                         >
                           <div
-                            v-for="slot in day.slots"
-                            :key="slot.start"
-                            class="rounded-md border p-1.5 transition-shadow"
-                            :class="[
-                              slot.conflict
-                                ? 'border-warning/60 bg-warning/5'
-                                : slot.entries.length === 0
-                                  ? 'border-dashed border-default bg-elevated/20'
-                                  : 'border-default bg-elevated/40',
-                              dragPayload && dragValidBaseKeys.has(slot.start) ? 'ring-1 ring-primary/40' : '',
-                              dragHoverKeys.has(slot.start) ? 'ring-2 ring-primary bg-primary/10' : ''
-                            ]"
-                            :title="slot.entries.length === 0
-                              ? 'Свободно для нового плана без собственных ограничений с учётом правил домена, календаря и ёмкости'
-                              : undefined"
-                            @dragover="onSlotDragOver(slot, $event)"
-                            @dragleave="onSlotDragLeave"
-                            @drop="onSlotDrop(slot, $event)"
+                            class="border-b border-r border-default px-2 py-2"
+                            :style="{ gridColumn: '1', gridRow: '1' }"
+                            @mouseover="hoveredCalendarRowKey = null"
+                          />
+                          <div
+                            v-for="(day, dayIndex) in calendar.week.days"
+                            :key="day.date"
+                            class="border-b border-default px-2 py-2"
+                            :class="dayIndex === calendar.week.days.length - 1 ? '' : 'border-r'"
+                            :style="{ gridColumn: `${dayIndex + 2}`, gridRow: '1' }"
+                            @mouseover="hoveredCalendarRowKey = null"
                           >
-                            <div class="flex items-center justify-between gap-2">
-                              <div class="font-mono text-xs text-muted">
-                                {{ slot.start_local }}–{{ slot.end_local }}
-                              </div>
-                              <button
-                                v-if="slot.conflict"
-                                type="button"
-                                class="inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
-                                title="Конфликт в слоте"
-                                aria-label="Конфликт в слоте"
-                                @click.stop="openSlotConflict(day.date, slot)"
+                            <div class="flex min-w-0 items-baseline gap-1">
+                              <span
+                                v-if="!usesFullWeekCalendar"
+                                class="shrink-0 text-[10px]"
+                                :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-muted'"
                               >
-                                <UIcon
-                                  name="i-lucide-triangle-alert"
-                                  class="size-3.5"
-                                />
-                              </button>
+                                {{ sandboxWeekdayLabel(day.date) }}
+                              </span>
+                              <span
+                                class="shrink-0 text-sm font-bold leading-none"
+                                :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-highlighted'"
+                              >
+                                {{ sandboxDateParts(day.date).day }}
+                              </span>
+                              <span class="truncate text-[10px] text-muted">
+                                {{ sandboxDateParts(day.date).rest }}
+                              </span>
                             </div>
+                          </div>
 
+                          <template
+                            v-for="(row, rowIndex) in calendar.rows"
+                            :key="row.start"
+                          >
                             <div
-                              v-if="slot.entries.length === 0"
-                              class="mt-1 text-xs text-muted"
+                              class="border-r border-default px-2 py-1 text-right font-mono text-[11px] tabular-nums text-muted transition-colors"
+                              :class="[
+                                rowIndex === calendar.rows.length - 1 ? '' : 'border-b',
+                                hoveredCalendarRowKey === slotRowKey(calendar.week.key, row.start) ? 'bg-elevated/50' : ''
+                              ]"
+                              :style="{ gridColumn: '1', gridRow: `${rowIndex + 2}` }"
+                              @mouseover="hoveredCalendarRowKey = slotRowKey(calendar.week.key, row.start)"
                             >
-                              свободно
+                              {{ row.start }}
                             </div>
-
                             <div
-                              v-else
-                              class="mt-1 space-y-1"
+                              v-for="(cell, cellIndex) in row.cells"
+                              :key="cell.day.date"
+                              class="min-w-0 border-default p-1 transition-colors"
+                              :class="[
+                                cellIndex === row.cells.length - 1 ? '' : 'border-r',
+                                rowIndex === calendar.rows.length - 1 ? '' : 'border-b',
+                                hoveredCalendarRowKey === slotRowKey(calendar.week.key, row.start) ? 'bg-elevated/50' : ''
+                              ]"
+                              :style="{ gridColumn: `${cellIndex + 2}`, gridRow: `${rowIndex + 2}` }"
+                              @mouseover="hoveredCalendarRowKey = slotRowKey(calendar.week.key, row.start)"
                             >
                               <div
-                                v-for="(entry, entryIndex) in orderedEntries(slot.entries)"
-                                :key="entryIndex"
-                                class="rounded-sm border px-1.5 py-1 text-xs"
-                                :class="[
-                                  entry.kind === 'background'
-                                    ? 'border-default bg-elevated text-muted'
-                                    : 'text-highlighted',
-                                  entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain
-                                    ? 'cursor-grab active:cursor-grabbing'
-                                    : entry.kind === 'sandbox'
-                                      ? 'cursor-pointer'
-                                      : ''
-                                ]"
-                                :style="entryStyle(entry)"
-                                :title="entryLabel(entry)"
-                                :draggable="entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain"
-                                @click="onEntryClick(entry, $event)"
-                                @dragstart="onEntryDragStart(entry, $event)"
-                                @dragend="clearDragState"
+                                v-if="cell.slot && cell.slot.entries.length > 0"
+                                class="flex min-w-0 items-start gap-1"
                               >
+                                <div
+                                  data-slot-scroll
+                                  class="min-w-0 flex-1 space-y-1 overflow-x-auto"
+                                  @mouseenter="onSlotContentEnter"
+                                  @mouseleave="onSlotContentLeave"
+                                >
+                                  <div
+                                    v-for="(entry, entryIndex) in orderedEntries(cell.slot.entries)"
+                                    :key="entryIndex"
+                                    class="flex w-max min-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm px-1 py-0.5 text-xs"
+                                    :class="entry.kind === 'background'
+                                      ? 'text-muted'
+                                      : 'text-highlighted'"
+                                    :style="entryStyle(entry)"
+                                    :title="entryLabel(entry)"
+                                    @click="onEntryClick(entry, $event)"
+                                  >
+                                    <button
+                                      type="button"
+                                      class="inline-flex cursor-pointer items-center rounded p-0.5 text-muted transition-colors hover:bg-primary/10 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                                      title="Почему этот урок здесь?"
+                                      aria-label="Почему этот урок здесь?"
+                                      :disabled="previewLoading"
+                                      @mousedown.stop
+                                      @click.stop="openSlotExplanation(cell.day, cell.slot, entry)"
+                                    >
+                                      <UIcon
+                                        name="i-lucide-message-square-text"
+                                        class="size-3.5"
+                                      />
+                                    </button>
+                                    <span class="font-medium">{{ entryLabel(entry) }}</span>
+                                    <span class="opacity-70">· урок {{ entry.lesson_number }}</span>
+                                    <button
+                                      v-if="entry.kind === 'sandbox' && isEntryManual(entry)"
+                                      type="button"
+                                      class="inline-flex cursor-pointer items-center rounded p-0.5 text-error transition-colors hover:bg-error/10"
+                                      title="Снять ручную постановку"
+                                      aria-label="Снять ручную постановку"
+                                      @mousedown.stop
+                                      @click.stop="removeManualSchedule(entry)"
+                                    >
+                                      <UIcon
+                                        name="i-lucide-pin"
+                                        class="size-3"
+                                      />
+                                    </button>
+                                  </div>
+                                </div>
                                 <button
+                                  v-if="cell.slot.conflict"
                                   type="button"
-                                  draggable="false"
-                                  class="mr-1 inline-flex cursor-pointer items-center rounded p-0.5 align-middle text-muted transition-colors hover:bg-primary/10 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                  title="Почему этот урок здесь?"
-                                  aria-label="Почему этот урок здесь?"
-                                  :disabled="previewLoading"
-                                  @mousedown.stop
-                                  @dragstart.prevent.stop
-                                  @click.stop="openSlotExplanation(day, slot, entry)"
+                                  class="shrink-0 inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
+                                  title="Конфликт в слоте"
+                                  aria-label="Конфликт в слоте"
+                                  @click.stop="openSlotConflict(cell.day.date, cell.slot)"
                                 >
                                   <UIcon
-                                    name="i-lucide-message-square-text"
+                                    name="i-lucide-triangle-alert"
                                     class="size-3.5"
                                   />
                                 </button>
-                                <span class="font-medium">{{ entryLabel(entry) }}</span>
-                                <span class="opacity-80"> · урок {{ entry.lesson_number }}</span>
+                              </div>
+                            </div>
+                          </template>
+
+                          <template
+                            v-for="(day, dayIndex) in calendar.week.days"
+                            :key="'holiday-' + day.date"
+                          >
+                            <div
+                              v-if="day.holiday"
+                              class="pointer-events-none z-[1] m-1 flex items-center justify-center rounded-md border border-error/30 bg-[var(--ui-bg,#ffffff)] px-2 text-center text-xs font-medium text-error"
+                              :style="{
+                                gridColumn: `${dayIndex + 2}`,
+                                gridRow: `2 / span ${Math.max(calendar.rows.length, 1)}`
+                              }"
+                            >
+                              {{ day.holiday_title || 'Праздник' }}
+                            </div>
+                          </template>
+                        </div>
+                      </div>
+
+                      <div
+                        v-if="calendar.rows.length === 0 && !calendar.week.days.some(day => day.holiday)"
+                        class="mt-2 text-center text-xs text-muted"
+                      >
+                        Нет уроков
+                      </div>
+                    </div>
+                  </template>
+
+                  <template v-else>
+                    <div
+                      v-for="week in weeks"
+                      :key="week.key"
+                    >
+                      <div class="mb-2 text-xs font-medium text-muted">
+                        {{ week.label }}
+                      </div>
+
+                      <div
+                        class="grid gap-2"
+                        :class="dayGridClass(week.days.length)"
+                      >
+                        <div
+                          v-for="day in week.days"
+                          :key="day.date"
+                          class="min-w-0 rounded-xl border p-2"
+                          :class="day.placeholder
+                            ? 'border-dashed border-default/70 bg-elevated/10'
+                            : day.holiday
+                              ? 'border-error/30 bg-error/5'
+                              : 'border-default/60 bg-default'"
+                        >
+                          <template v-if="day.placeholder">
+                            <div class="mb-2 text-xs font-semibold text-muted">
+                              {{ formatSandboxLocalDate(day.date) }}, {{ sandboxWeekdayLabel(day.date) }}
+                            </div>
+                            <div class="flex min-h-20 items-center justify-center rounded-md border border-dashed border-default p-2 text-center text-xs text-muted">
+                              Вне периода
+                            </div>
+                          </template>
+
+                          <div
+                            v-if="!day.placeholder"
+                            class="mb-2 flex min-w-0 items-baseline gap-1"
+                          >
+                            <span
+                              class="shrink-0 text-[10px]"
+                              :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-muted'"
+                            >
+                              {{ sandboxWeekdayLabel(day.date) }}
+                            </span>
+                            <span
+                              class="shrink-0 text-sm font-bold leading-none"
+                              :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-highlighted'"
+                            >
+                              {{ sandboxDateParts(day.date).day }}
+                            </span>
+                            <span class="truncate text-[10px] text-muted">
+                              {{ sandboxDateParts(day.date).rest }}
+                            </span>
+                          </div>
+
+                          <div
+                            v-if="!day.placeholder && day.holiday"
+                            class="text-xs font-medium text-error"
+                          >
+                            {{ day.holiday_title || 'Праздник' }}
+                          </div>
+
+                          <div
+                            v-else-if="!day.placeholder && day.slots.length === 0"
+                            class="text-xs text-muted"
+                          >
+                            Нет доступных слотов
+                          </div>
+
+                          <div
+                            v-else-if="!day.placeholder"
+                            class="space-y-1.5"
+                          >
+                            <div
+                              v-for="slot in day.slots"
+                              :key="slot.start"
+                              class="rounded-md border p-1.5 transition-shadow"
+                              :class="[
+                                slot.conflict
+                                  ? 'border-warning/60 bg-warning/5'
+                                  : slot.entries.length === 0
+                                    ? 'border-transparent bg-transparent'
+                                    : 'border-default/50 bg-elevated/20',
+                                dragPayload && dragValidBaseKeys.has(slot.start) ? 'ring-1 ring-primary/40' : '',
+                                dragHoverKeys.has(slot.start) ? 'ring-2 ring-primary bg-primary/10' : ''
+                              ]"
+                              @dragover="onSlotDragOver(slot, $event)"
+                              @dragleave="onSlotDragLeave"
+                              @drop="onSlotDrop(slot, $event)"
+                            >
+                              <div class="flex items-center justify-between gap-2">
+                                <div class="font-mono text-xs text-muted">
+                                  {{ slot.start_local }}–{{ slot.end_local }}
+                                </div>
                                 <button
-                                  v-if="entry.kind === 'sandbox' && isEntryManual(entry)"
+                                  v-if="slot.conflict"
                                   type="button"
-                                  draggable="false"
-                                  class="ms-1 inline-flex cursor-pointer items-center rounded p-0.5 align-middle text-error transition-colors hover:bg-error/10"
-                                  title="Снять ручную постановку"
-                                  aria-label="Снять ручную постановку"
-                                  @mousedown.stop
-                                  @dragstart.prevent.stop
-                                  @click.stop="removeManualSchedule(entry)"
+                                  class="inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
+                                  title="Конфликт в слоте"
+                                  aria-label="Конфликт в слоте"
+                                  @click.stop="openSlotConflict(day.date, slot)"
                                 >
                                   <UIcon
-                                    name="i-lucide-pin"
-                                    class="size-3"
+                                    name="i-lucide-triangle-alert"
+                                    class="size-3.5"
                                   />
                                 </button>
+                              </div>
+
+                              <div
+                                v-if="slot.entries.length > 0"
+                                data-slot-scroll
+                                class="mt-1 space-y-1 overflow-x-auto"
+                                @mouseenter="onSlotContentEnter"
+                                @mouseleave="onSlotContentLeave"
+                              >
+                                <div
+                                  v-for="(entry, entryIndex) in orderedEntries(slot.entries)"
+                                  :key="entryIndex"
+                                  class="w-max min-w-full whitespace-nowrap rounded-sm border px-1.5 py-1 text-xs"
+                                  :class="[
+                                    entry.kind === 'background'
+                                      ? 'border-default bg-elevated text-muted'
+                                      : 'text-highlighted',
+                                    entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain
+                                      ? 'cursor-grab active:cursor-grabbing'
+                                      : entry.kind === 'sandbox'
+                                        ? 'cursor-pointer'
+                                        : ''
+                                  ]"
+                                  :style="entryStyle(entry)"
+                                  :title="entryLabel(entry)"
+                                  :draggable="entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain"
+                                  @click="onEntryClick(entry, $event)"
+                                  @dragstart="onEntryDragStart(entry, $event)"
+                                  @dragend="clearDragState"
+                                >
+                                  <button
+                                    type="button"
+                                    draggable="false"
+                                    class="mr-1 inline-flex cursor-pointer items-center rounded p-0.5 align-middle text-muted transition-colors hover:bg-primary/10 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                                    title="Почему этот урок здесь?"
+                                    aria-label="Почему этот урок здесь?"
+                                    :disabled="previewLoading"
+                                    @mousedown.stop
+                                    @dragstart.prevent.stop
+                                    @click.stop="openSlotExplanation(day, slot, entry)"
+                                  >
+                                    <UIcon
+                                      name="i-lucide-message-square-text"
+                                      class="size-3.5"
+                                    />
+                                  </button>
+                                  <span class="font-medium">{{ entryLabel(entry) }}</span>
+                                  <span class="opacity-80"> · урок {{ entry.lesson_number }}</span>
+                                  <button
+                                    v-if="entry.kind === 'sandbox' && isEntryManual(entry)"
+                                    type="button"
+                                    draggable="false"
+                                    class="ms-1 inline-flex cursor-pointer items-center rounded p-0.5 align-middle text-error transition-colors hover:bg-error/10"
+                                    title="Снять ручную постановку"
+                                    aria-label="Снять ручную постановку"
+                                    @mousedown.stop
+                                    @dragstart.prevent.stop
+                                    @click.stop="removeManualSchedule(entry)"
+                                  >
+                                    <UIcon
+                                      name="i-lucide-pin"
+                                      class="size-3"
+                                    />
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </template>
                 </div>
               </div>
 
@@ -2930,5 +3296,15 @@ onBeforeUnmount(() => {
 <style scoped>
 [data-domains-panels] :deep(main > header > div:last-child) {
   grid-column: 3;
+}
+
+[data-slot-scroll] {
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+[data-slot-scroll]::-webkit-scrollbar {
+  display: none;
 }
 </style>

@@ -2,7 +2,7 @@
 
 import type { CalendarDateTime, DateValue } from '@internationalized/date'
 import { CalendarDateTime as CalendarDateTimeClass, ZonedDateTime, now as getNow, parseAbsolute, parseDate, toCalendarDateTime, today } from '@internationalized/date'
-import type { SandboxPlanDraft, SandboxPlanRules, SandboxWorkspace } from '~/types/sandbox'
+import type { SandboxPlanDraft, SandboxPlanRules, SandboxViewPeriod, SandboxWorkspace } from '~/types/sandbox'
 import type { WeekdayCode } from '~/types/domain'
 
 const WEEKDAY_CODES: WeekdayCode[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
@@ -90,6 +90,53 @@ export function sandboxWeekdayLabel(date: string): string {
   }
 }
 
+export function sandboxWeekEnd(date: string): string {
+  return addDaysToSandboxLocalDate(sandboxWeekStart(date), 6)
+}
+
+export function sandboxMonthStart(date: string): string {
+  try {
+    return parseDate(date).set({ day: 1 }).toString()
+  } catch {
+    return date
+  }
+}
+
+export function sandboxMonthEnd(date: string): string {
+  try {
+    return parseDate(date).set({ day: 1 }).add({ months: 1 }).subtract({ days: 1 }).toString()
+  } catch {
+    return date
+  }
+}
+
+export function resolveSandboxViewPeriod(
+  timeZone: string,
+  mode: SandboxViewPeriod
+): { viewFrom: string, viewTo: string } {
+  const root = todayInTimeZone(timeZone)
+
+  switch (mode) {
+    case 'today-tomorrow':
+      return {
+        viewFrom: root,
+        viewTo: addDaysToSandboxLocalDate(root, 1)
+      }
+    case 'current-month':
+      return {
+        viewFrom: sandboxMonthStart(root),
+        viewTo: sandboxMonthEnd(root)
+      }
+    case 'today-week-end':
+    case 'custom':
+    default:
+      return {
+        viewFrom: root,
+        viewTo: sandboxWeekEnd(root)
+      }
+  }
+}
+
 export function formatSandboxLocalDate(date: string): string {
   try {
     const value = parseDate(date)
@@ -99,12 +146,31 @@ export function formatSandboxLocalDate(date: string): string {
   }
 }
 
-export function createSandboxDefaultWorkspace(timeZone: string): SandboxWorkspace {
-  const from = todayInTimeZone(timeZone)
+export function sandboxDateParts(date: string): { day: string, rest: string } {
+  const [day = '', ...rest] = formatSandboxLocalDate(date).split('.')
+  return {
+    day,
+    rest: rest.length > 0 ? `.${rest.join('.')}` : ''
+  }
+}
+
+export function isSandboxWeekend(date: string): boolean {
+  const label = sandboxWeekdayLabel(date)
+  return label === 'Сб' || label === 'Вс'
+}
+
+export function createSandboxDefaultWorkspace(
+  timeZone: string,
+  viewMode: SandboxViewPeriod = 'today-week-end'
+): SandboxWorkspace {
+  const mode = viewMode === 'custom' ? 'today-week-end' : viewMode
+  const range = resolveSandboxViewPeriod(timeZone, mode)
+
   return {
     version: 1,
-    viewFrom: from,
-    viewTo: addDaysToSandboxLocalDate(from, 29),
+    viewFrom: range.viewFrom,
+    viewTo: range.viewTo,
+    viewMode: mode,
     plans: [],
     colorCursor: 0
   }
@@ -312,6 +378,12 @@ export function isSandboxWorkspace(value: unknown): value is SandboxWorkspace {
   if (!isRecord(value) || value.version !== 1) return false
   if (!isValidSandboxLocalDate(value.viewFrom) || !isValidSandboxLocalDate(value.viewTo)) return false
   if (value.viewFrom > value.viewTo) return false
+  if (
+    value.viewMode !== 'today-tomorrow'
+    && value.viewMode !== 'today-week-end'
+    && value.viewMode !== 'current-month'
+    && value.viewMode !== 'custom'
+  ) return false
 
   const windowDays = sandboxDaysBetween(value.viewFrom, value.viewTo)
   if (!Number.isFinite(windowDays) || windowDays > SANDBOX_MAX_WINDOW_DAYS) return false
@@ -351,6 +423,9 @@ export function parseSandboxWorkspace(raw: string): SandboxWorkspace | null {
   try {
     const value: unknown = JSON.parse(raw)
     stripLegacyPlanAvailability(value)
+    if (isRecord(value) && value.viewMode === undefined) {
+      value.viewMode = 'custom'
+    }
     return isSandboxWorkspace(value) ? value : null
   } catch {
     return null
