@@ -1475,7 +1475,7 @@ function resetTimeGrid(): void {
 }
 
 function resetScheduleGrid(): void {
-  if (!savedRules.value) return
+  if (props.disabled || !savedRules.value) return
   const saved = rulesToForm(savedRules.value)
   rulesForm.limits = saved.limits
   rulesForm.difficulty = saved.difficulty
@@ -1580,6 +1580,7 @@ function rememberCell(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: num
 }
 
 function setCellValue(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: number, rawValue: number): void {
+  if (props.disabled) return
   let value = Number.isFinite(rawValue) ? rawValue : 0
   value = Math.min(slotWeightCap.value, Math.max(0, Math.round(value * 10) / 10))
 
@@ -1611,6 +1612,7 @@ function setCellValue(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: num
 }
 
 function deleteCellValue(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: number): void {
+  if (props.disabled) return
   const map = layer === 'max' ? rulesForm.difficulty.max : rulesForm.difficulty.preferred
   const dayMap = map[day]
   if (!dayMap) return
@@ -1618,6 +1620,7 @@ function deleteCellValue(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: 
 }
 
 function toggleCellValue(layer: 'max' | 'pref', day: WeekdayCode, lessonNumber: number): void {
+  if (props.disabled) return
   if (layer === 'max') {
     const current = difficultyValue('max', day, lessonNumber)
     if (current === undefined) setCellValue('max', day, lessonNumber, defaultCellValue('max', day, lessonNumber))
@@ -1644,6 +1647,7 @@ function setCellEditInput(value: unknown): void {
 }
 
 async function startCellEdit(day: WeekdayCode, lessonNumber: number): Promise<void> {
+  if (props.disabled) return
   const layer = activeDifficultyLayer.value
   const value = difficultyValue(layer, day, lessonNumber)
   cellEdit.active = true
@@ -1661,6 +1665,10 @@ async function startCellEdit(day: WeekdayCode, lessonNumber: number): Promise<vo
 
 function commitCellEdit(): void {
   if (!cellEdit.active) return
+  if (props.disabled) {
+    cellEdit.active = false
+    return
+  }
   const raw = cellEdit.value.trim().replace(',', '.')
   const layer = cellEdit.layer
   const day = cellEdit.day
@@ -1680,12 +1688,12 @@ function cancelCellEdit(): void {
 }
 
 function onCellClick(day: WeekdayCode, lessonNumber: number, event: MouseEvent): void {
-  if (event.detail !== 0) return
+  if (props.disabled || event.detail !== 0) return
   toggleCellValue(activeDifficultyLayer.value, day, lessonNumber)
 }
 
 function onCellPointerDown(day: WeekdayCode, lessonNumber: number, event: PointerEvent): void {
-  if (event.button !== 0) return
+  if (props.disabled || event.button !== 0) return
   if (activeDifficultyLayer.value === 'pref' && isCellForbidden(day, lessonNumber)) return
   const current = difficultyValue(activeDifficultyLayer.value, day, lessonNumber)
   cellDrag.value = {
@@ -1706,6 +1714,7 @@ function onCellPointerDown(day: WeekdayCode, lessonNumber: number, event: Pointe
 }
 
 function onCellPointerMove(day: WeekdayCode, lessonNumber: number, event: PointerEvent): void {
+  if (props.disabled) return
   const drag = cellDrag.value
   if (!drag || drag.pointerId !== event.pointerId) return
   if (drag.day !== day || drag.lessonNumber !== lessonNumber) return
@@ -1717,6 +1726,10 @@ function onCellPointerMove(day: WeekdayCode, lessonNumber: number, event: Pointe
 }
 
 function onCellPointerUp(day: WeekdayCode, lessonNumber: number, event: PointerEvent): void {
+  if (props.disabled) {
+    cellDrag.value = null
+    return
+  }
   const drag = cellDrag.value
   if (!drag || drag.pointerId !== event.pointerId) return
   cellDrag.value = null
@@ -1729,6 +1742,10 @@ function onCellPointerUp(day: WeekdayCode, lessonNumber: number, event: PointerE
 }
 
 function onCellPointerCancel(): void {
+  if (props.disabled) {
+    cellDrag.value = null
+    return
+  }
   const drag = cellDrag.value
   if (!drag) return
   cellDrag.value = null
@@ -1737,6 +1754,7 @@ function onCellPointerCancel(): void {
 }
 
 function onCellKeydown(day: WeekdayCode, lessonNumber: number, event: KeyboardEvent): void {
+  if (props.disabled) return
   const layer = activeDifficultyLayer.value
   if (event.key === 'F2') {
     event.preventDefault()
@@ -1758,7 +1776,7 @@ function onCellKeydown(day: WeekdayCode, lessonNumber: number, event: KeyboardEv
 }
 
 function onCellWheel(day: WeekdayCode, lessonNumber: number, event: WheelEvent): void {
-  if (event.ctrlKey) return
+  if (props.disabled || event.ctrlKey) return
   if (document.activeElement !== event.currentTarget) return
   event.preventDefault()
   const layer = activeDifficultyLayer.value
@@ -2343,6 +2361,12 @@ watch(() => ruleEditor.from, (value) => {
 
 watch(activeDifficultyLayer, () => {
   cancelCellEdit()
+})
+
+watch(() => props.disabled, (disabled) => {
+  if (!disabled) return
+  cancelCellEdit()
+  cellDrag.value = null
 })
 
 async function loadHolidaySets(): Promise<void> {
@@ -3232,6 +3256,7 @@ async function save(): Promise<void> {
                       variant="ghost"
                       size="xs"
                       label="Сбросить"
+                      :disabled="props.disabled"
                       @click="resetScheduleGrid"
                     />
                   </div>
@@ -3328,7 +3353,7 @@ async function save(): Promise<void> {
                             class="aspect-square w-full min-w-0 justify-center rounded-md p-0 text-[11px]"
                             :class="isWeekendDay(column.day) ? 'bg-error/5 hover:bg-error/10' : 'bg-elevated hover:bg-accented'"
                             :style="{ backgroundColor: cellBackground(activeDifficultyLayer, column.day, row) }"
-                            :disabled="isCellDisabled(activeDifficultyLayer, column.day, row, column.slots.length >= row)"
+                            :disabled="props.disabled || isCellDisabled(activeDifficultyLayer, column.day, row, column.slots.length >= row)"
                             :aria-label="cellAriaLabel(column.day, row)"
                             :title="cellAriaLabel(column.day, row)"
                             :label="cellDisplayValue(activeDifficultyLayer, column.day, row)"

@@ -128,6 +128,10 @@ export function resolveSandboxViewPeriod(
         viewTo: sandboxMonthEnd(root)
       }
     case 'today-week-end':
+      return {
+        viewFrom: sandboxWeekStart(root),
+        viewTo: sandboxWeekEnd(root)
+      }
     case 'custom':
     default:
       return {

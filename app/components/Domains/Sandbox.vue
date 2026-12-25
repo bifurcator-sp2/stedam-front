@@ -56,7 +56,6 @@ interface CalendarWeek {
   heightPx: number
   dayColumns: CalendarDayColumn[]
   hasLessons: boolean
-  hasSlots: boolean
 }
 
 interface HoveredCalendarLesson {
@@ -398,7 +397,9 @@ const explanationDescription = computed<string>(() => {
 })
 
 const usesFullWeekCalendar = computed(() => (
-  workspace.viewMode === 'current-month' || workspace.viewMode === 'custom'
+  workspace.viewMode === 'today-week-end'
+  || workspace.viewMode === 'current-month'
+  || workspace.viewMode === 'custom'
 ))
 
 const weeks = computed<GridWeek[]>(() => {
@@ -408,6 +409,10 @@ const weeks = computed<GridWeek[]>(() => {
   ))
   const byDate = new Map<string, SandboxDay>()
   const weekStarts = new Set<string>()
+
+  if (workspace.viewMode === 'today-week-end') {
+    weekStarts.add(sandboxWeekStart(workspace.viewFrom))
+  }
 
   for (const day of days) {
     byDate.set(day.date, day)
@@ -530,8 +535,7 @@ const calendarWeeks = computed<CalendarWeek[]>(() => {
       endLabel: hasRange ? formatSandboxClockTime(rangeEnd) : '',
       heightPx,
       dayColumns,
-      hasLessons,
-      hasSlots
+      hasLessons
     }
   })
 })
@@ -963,6 +967,12 @@ function readWorkspace(domain: LearnDomain): SandboxWorkspace {
       color: 'warning'
     })
     return fallback
+  }
+
+  if (parsed.viewMode !== 'custom') {
+    const range = resolveSandboxViewPeriod(domain.timezone, parsed.viewMode)
+    parsed.viewFrom = range.viewFrom
+    parsed.viewTo = range.viewTo
   }
 
   hasLocalDraft = true
@@ -2272,7 +2282,7 @@ onBeforeUnmount(() => {
     </template>
 
     <template #main>
-      <div class="space-y-4 p-4 sm:p-6">
+      <div class="space-y-4 py-4 sm:py-6">
         <div class="space-y-2">
           <div class="flex flex-wrap items-center gap-2">
             <UButton
@@ -2303,8 +2313,8 @@ onBeforeUnmount(() => {
           <UCard
             :ui="{
               root: 'overflow-visible ring-0 divide-y-0',
-              header: 'p-0',
-              body: 'p-0'
+              header: 'p-0 sm:p-0',
+              body: 'p-0 sm:p-0 sm:py-6'
             }"
             style="overflow: visible"
           >
@@ -2498,7 +2508,7 @@ onBeforeUnmount(() => {
                   <div
                     v-if="usesFullWeekCalendar"
                     class="grid sticky top-0 z-10 border-b border-default bg-[var(--ui-bg,#ffffff)]"
-                    :style="{ gridTemplateColumns: '44px repeat(7, minmax(0, 1fr))' }"
+                    :style="{ gridTemplateColumns: '40px repeat(7, minmax(0, 1fr))' }"
                   >
                     <div />
                     <div
@@ -2525,7 +2535,7 @@ onBeforeUnmount(() => {
                     <div>
                       <div
                         class="grid border-b border-default"
-                        :style="{ gridTemplateColumns: '44px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))' }"
+                        :style="{ gridTemplateColumns: '40px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))' }"
                       >
                         <div class="border-r border-default px-2 py-2" />
                         <div
@@ -2556,10 +2566,10 @@ onBeforeUnmount(() => {
                       </div>
 
                       <div
-                        v-if="calendar.hasLessons || (!isPeriodicalDomain && calendar.hasSlots)"
+                        v-if="calendar.hasLessons"
                         class="relative grid grid-rows-1 border-b border-default"
                         :style="{
-                          gridTemplateColumns: '44px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))',
+                          gridTemplateColumns: '40px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))',
                           height: calendar.heightPx + 'px'
                         }"
                         @mouseleave="clearCalendarLessonHover"
@@ -2586,7 +2596,7 @@ onBeforeUnmount(() => {
                             :class="[
                               block.hasEntries
                                 ? 'overflow-y-auto overflow-x-hidden rounded-md border p-1'
-                                : 'rounded-md',
+                                : 'max-h-4 rounded-md border border-dashed border-default/70',
                               block.hasEntries
                                 ? (block.slot.conflict ? 'border-warning/60 bg-warning/5' : 'border-default/50 bg-elevated/20')
                                 : 'bg-transparent',
@@ -2678,12 +2688,6 @@ onBeforeUnmount(() => {
                                 </button>
                               </div>
                             </template>
-
-                            <template v-else>
-                              <div class="pointer-events-none inline-flex items-center rounded border border-dashed border-default/70 px-1 py-0.5 text-[10px] text-muted">
-                                <span class="font-mono tabular-nums">{{ block.slot.start_local }}–{{ block.slot.end_local }}</span>
-                              </div>
-                            </template>
                           </div>
 
                           <div
@@ -2720,7 +2724,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div
-                      v-if="!calendar.hasLessons && (isPeriodicalDomain || !calendar.hasSlots)"
+                      v-if="!calendar.hasLessons"
                       class="border-b border-default px-2 py-1.5 text-center text-xs text-muted"
                     >
                       <template v-if="calendar.week.days.some(day => day.holiday)">
