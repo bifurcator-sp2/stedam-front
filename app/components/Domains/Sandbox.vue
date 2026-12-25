@@ -3,7 +3,7 @@ import ConstructPanels from '~/components/Constructor/ConstructPanels.vue'
 import SettingsPanel from '~/components/Domains/SettingsPanel.vue'
 import SandboxPlanPanel from '~/components/Domains/SandboxPlanPanel.vue'
 import SandboxAddPlanModal from '~/components/Domains/SandboxAddPlanModal.vue'
-import type { LearnDomain } from '~/types/domain'
+import type { DomainScheduleRules, LearnDomain } from '~/types/domain'
 import type {
   SandboxDay,
   SandboxPlanDraft,
@@ -178,6 +178,7 @@ const rightPanelKind = ref<'domain' | 'plan' | null>(null)
 const rightPanelOpen = ref(false)
 const selectedPlanKey = ref<string | null>(null)
 const addPlanOpen = ref(false)
+const settingsResetVersion = ref(0)
 
 const previewResult = ref<SandboxPreviewResponse | null>(null)
 const previewLoading = ref(false)
@@ -270,6 +271,10 @@ const rightPanelTitle = computed(() => {
   return ''
 })
 
+const sandboxSettingsKey = computed(() => (
+  `${selectedDomainId.value ?? 'none'}:${settingsResetVersion.value}`
+))
+
 const mainTitle = computed(() => {
   if (rightPanelOpen.value && rightPanelKind.value === 'plan' && selectedPlan.value?.title.trim()) {
     return selectedPlan.value.title
@@ -282,7 +287,7 @@ const displayTimeZone = computed(() => {
 })
 
 const isPeriodicalDomain = computed(() => {
-  return selectedDomain.value?.rules?.periodical?.enabled === true
+  return (workspace.domainRulesDraft ?? selectedDomain.value?.rules)?.periodical?.enabled === true
 })
 
 const domainErrors = computed(() => {
@@ -975,6 +980,10 @@ function readWorkspace(domain: LearnDomain): SandboxWorkspace {
     parsed.viewTo = range.viewTo
   }
 
+  if (parsed.domainRulesDraft === undefined) parsed.domainRulesDraft = null
+  if (parsed.domainRulesBaseUpdatedAt === undefined) parsed.domainRulesBaseUpdatedAt = null
+  if (!Array.isArray(parsed.virtualCycleOverrides)) parsed.virtualCycleOverrides = []
+
   hasLocalDraft = true
   return parsed
 }
@@ -1576,11 +1585,28 @@ function buildVirtualPlans(): SandboxPreviewRequest['virtual_plans'] {
   }))
 }
 
+function domainRulesDraftForRequest(): DomainScheduleRules | null {
+  if (!workspace.domainRulesDraft) return null
+  return JSON.parse(JSON.stringify(workspace.domainRulesDraft)) as DomainScheduleRules
+}
+
+function virtualCycleOverridesForRequest(): SandboxWorkspace['virtualCycleOverrides'] {
+  const overrides = workspace.virtualCycleOverrides ?? []
+  if (overrides.length === 0) return undefined
+  const rules = workspace.domainRulesDraft ?? selectedDomain.value?.rules
+  if (!rules?.periodical?.enabled || rules.periodical.period !== 'week') return undefined
+  return JSON.parse(JSON.stringify(overrides)) as SandboxWorkspace['virtualCycleOverrides']
+}
+
 function buildPreviewRequest(domainId: number): SandboxPreviewRequest {
+  const domainRules = domainRulesDraftForRequest()
+  const virtualOverrides = virtualCycleOverridesForRequest()
   return {
     learn_domain_id: domainId,
     date_from: workspace.viewFrom,
     date_to: workspace.viewTo,
+    ...(domainRules ? { domain_rules: domainRules } : {}),
+    ...(virtualOverrides ? { virtual_cycle_overrides: virtualOverrides } : {}),
     virtual_plans: buildVirtualPlans()
   }
 }
@@ -1693,6 +1719,12 @@ async function openSlotExplanation(
         learn_domain_id: domain.id,
         date: day.date,
         start_local: slot.start_local,
+        ...(domainRulesDraftForRequest()
+          ? { domain_rules: domainRulesDraftForRequest() }
+          : {}),
+        ...(virtualCycleOverridesForRequest()
+          ? { virtual_cycle_overrides: virtualCycleOverridesForRequest() }
+          : {}),
         virtual_plans: buildVirtualPlans()
       },
       {
@@ -1881,8 +1913,17 @@ function openAddPlan(): void {
 function onPlanSaved(draft: SandboxPlanDraft): void {
   const index = workspace.plans.findIndex(plan => plan.key === draft.key)
   const isExisting = index >= 0
+  const previous = isExisting ? workspace.plans[index] : null
   if (isExisting) workspace.plans.splice(index, 1, draft)
   else workspace.plans.push(draft)
+
+  if (previous && (
+    previous.lessonsCount !== draft.lessonsCount
+    || JSON.stringify(previous.rules) !== JSON.stringify(draft.rules)
+  )) {
+    workspace.virtualCycleOverrides = (workspace.virtualCycleOverrides ?? [])
+      .filter(override => override.plan_key !== draft.key)
+  }
 
   workspace.colorCursor = Math.max(workspace.colorCursor, draft.colorIndex + 1)
   if (isExisting && selectedPlanKey.value === draft.key) {
@@ -1908,6 +1949,8 @@ function removePlan(key: string): void {
   const index = workspace.plans.findIndex(plan => plan.key === key)
   if (index < 0) return
   workspace.plans.splice(index, 1)
+  workspace.virtualCycleOverrides = (workspace.virtualCycleOverrides ?? [])
+    .filter(override => override.plan_key !== key)
   if (selectedPlanKey.value === key) {
     selectedPlanKey.value = null
     rightPanelKind.value = null
@@ -1940,10 +1983,43 @@ function clearScenario(): void {
   workspace.viewMode = fallback.viewMode
   workspace.plans = []
   workspace.colorCursor = 0
+  workspace.domainRulesDraft = null
+  workspace.domainRulesBaseUpdatedAt = null
+  workspace.virtualCycleOverrides = []
+  settingsResetVersion.value += 1
   selectedPlanKey.value = null
   rightPanelKind.value = null
   rightPanelOpen.value = false
   schedulePreview(0)
+}
+
+function onDomainRulesDraft(rules: DomainScheduleRules): void {
+  const domain = selectedDomain.value
+  if (!domain) return
+
+  workspace.domainRulesDraft = JSON.parse(JSON.stringify(rules)) as DomainScheduleRules
+  if (!workspace.domainRulesBaseUpdatedAt) {
+    workspace.domainRulesBaseUpdatedAt = domain.updated_at ?? null
+  }
+  persistWorkspace()
+  schedulePreview(0)
+}
+
+function resetDomainRulesDraft(): void {
+  const domain = selectedDomain.value
+  if (!domain) return
+
+  workspace.domainRulesDraft = null
+  workspace.domainRulesBaseUpdatedAt = null
+  settingsResetVersion.value += 1
+  persistWorkspace()
+  schedulePreview(0)
+
+  toast.add({
+    title: 'Черновик правил сброшен',
+    description: 'Расчёт снова идёт по реальным правилам домена',
+    color: 'neutral'
+  })
 }
 
 function replaceDomain(updated: LearnDomain): void {
@@ -2292,13 +2368,30 @@ onBeforeUnmount(() => {
               color="neutral"
               variant="soft"
               size="sm"
-              :disabled="workspace.plans.length === 0"
+              :disabled="workspace.plans.length === 0 && !workspace.domainRulesDraft"
               @click="clearScenario"
+            />
+            <UBadge
+              v-if="workspace.domainRulesDraft"
+              color="warning"
+              variant="subtle"
+              size="sm"
+            >
+              Правила домена: черновик
+            </UBadge>
+            <UButton
+              v-if="workspace.domainRulesDraft"
+              icon="i-lucide-undo-2"
+              label="Сбросить правила к реальным"
+              color="neutral"
+              variant="soft"
+              size="sm"
+              @click="resetDomainRulesDraft"
             />
           </div>
           <p class="max-w-3xl text-sm text-muted">
-            Реальные планы и курсы не изменяются. Расчёт идёт по текущим правилам
-            домена и текущему фону
+            Реальные планы и курсы не изменяются. Расчёт идёт по текущему фону и
+            правилам домена — с учётом вашего черновика, если он задан
           </p>
         </div>
 
@@ -2656,7 +2749,7 @@ onBeforeUnmount(() => {
                                     <span class="font-medium">{{ entryLabel(entry) }}</span>
                                     <span class="opacity-70">· урок {{ entry.lesson_number }}</span>
                                     <button
-                                      v-if="entry.kind === 'sandbox' && isEntryManual(entry)"
+                                      v-if="entry.kind === 'sandbox' && isEntryManual(entry) && !isPeriodicalDomain"
                                       type="button"
                                       draggable="false"
                                       class="inline-flex cursor-pointer items-center rounded p-0.5 text-error transition-colors hover:bg-error/10"
@@ -2942,9 +3035,13 @@ onBeforeUnmount(() => {
     <template #right>
       <SettingsPanel
         v-if="rightPanelKind === 'domain' && selectedDomain"
+        :key="sandboxSettingsKey"
         :domain="selectedDomain"
+        :initial-rules="workspace.domainRulesDraft ?? null"
+        draft
         disabled
         @updated="replaceDomain"
+        @draft="onDomainRulesDraft"
         @close="closeRightPanel"
       />
       <SandboxPlanPanel
@@ -3126,7 +3223,7 @@ onBeforeUnmount(() => {
               урок {{ entry.lesson_number }}
             </UBadge>
             <UBadge
-              v-if="entry.manual === true"
+              v-if="entry.manual === true && !isPeriodicalDomain"
               color="warning"
               variant="subtle"
             >

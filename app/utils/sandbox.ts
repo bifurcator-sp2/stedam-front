@@ -176,7 +176,10 @@ export function createSandboxDefaultWorkspace(
     viewTo: range.viewTo,
     viewMode: mode,
     plans: [],
-    colorCursor: 0
+    colorCursor: 0,
+    domainRulesDraft: null,
+    domainRulesBaseUpdatedAt: null,
+    virtualCycleOverrides: []
   }
 }
 
@@ -378,6 +381,30 @@ export function isSandboxPlanDraft(value: unknown): value is SandboxPlanDraft {
   return true
 }
 
+function isSandboxSlotRef(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (!Number.isInteger(value.week) || (value.week as number) < 1) return false
+  if (typeof value.weekday !== 'string' || !WEEKDAY_CODES.includes(value.weekday as WeekdayCode)) return false
+  if (!Number.isInteger(value.slot) || (value.slot as number) < 1) return false
+  return true
+}
+
+export function isSandboxVirtualCycleOverride(value: unknown): value is SandboxVirtualCycleOverride {
+  if (!isRecord(value)) return false
+  if (typeof value.plan_key !== 'string' || value.plan_key.trim().length === 0) return false
+  if (!Number.isInteger(value.lesson_number) || (value.lesson_number as number) < 1) return false
+  if (value.action !== 'move' && value.action !== 'remove' && value.action !== 'add') return false
+
+  const from = value.from === null || value.from === undefined ? null : value.from
+  const to = value.to === null || value.to === undefined ? null : value.to
+  if (from !== null && !isSandboxSlotRef(from)) return false
+  if (to !== null && !isSandboxSlotRef(to)) return false
+
+  if (value.action === 'move') return from !== null && to !== null
+  if (value.action === 'remove') return from !== null && to === null
+  return from === null && to !== null
+}
+
 export function isSandboxWorkspace(value: unknown): value is SandboxWorkspace {
   if (!isRecord(value) || value.version !== 1) return false
   if (!isValidSandboxLocalDate(value.viewFrom) || !isValidSandboxLocalDate(value.viewTo)) return false
@@ -394,6 +421,21 @@ export function isSandboxWorkspace(value: unknown): value is SandboxWorkspace {
 
   if (!Array.isArray(value.plans) || value.plans.length > SANDBOX_MAX_PLANS) return false
   if (!Number.isInteger(value.colorCursor) || (value.colorCursor as number) < 0) return false
+
+  if (value.domainRulesDraft !== undefined && value.domainRulesDraft !== null) {
+    if (!isRecord(value.domainRulesDraft) || value.domainRulesDraft.version !== 1) return false
+  }
+  if (
+    value.domainRulesBaseUpdatedAt !== undefined
+    && value.domainRulesBaseUpdatedAt !== null
+    && typeof value.domainRulesBaseUpdatedAt !== 'string'
+  ) return false
+  if (value.virtualCycleOverrides !== undefined) {
+    if (!Array.isArray(value.virtualCycleOverrides) || value.virtualCycleOverrides.length > 500) return false
+    for (const override of value.virtualCycleOverrides) {
+      if (!isSandboxVirtualCycleOverride(override)) return false
+    }
+  }
 
   const keys = new Set<string>()
   let totalLessons = 0
@@ -429,6 +471,27 @@ export function parseSandboxWorkspace(raw: string): SandboxWorkspace | null {
     stripLegacyPlanAvailability(value)
     if (isRecord(value) && value.viewMode === undefined) {
       value.viewMode = 'custom'
+    }
+    if (isRecord(value) && value.domainRulesDraft !== undefined && value.domainRulesDraft !== null) {
+      const draft = value.domainRulesDraft
+      if (!isRecord(draft) || draft.version !== 1) {
+        delete value.domainRulesDraft
+        delete value.domainRulesBaseUpdatedAt
+      }
+    }
+    if (isRecord(value) && value.virtualCycleOverrides !== undefined && !Array.isArray(value.virtualCycleOverrides)) {
+      delete value.virtualCycleOverrides
+    }
+    if (isRecord(value) && Array.isArray(value.virtualCycleOverrides)) {
+      const planKeys = new Set<string>()
+      if (Array.isArray(value.plans)) {
+        for (const plan of value.plans) {
+          if (isSandboxPlanDraft(plan)) planKeys.add(plan.key)
+        }
+      }
+      value.virtualCycleOverrides = value.virtualCycleOverrides.filter(entry => (
+        isSandboxVirtualCycleOverride(entry) && planKeys.has(entry.plan_key)
+      ))
     }
     return isSandboxWorkspace(value) ? value : null
   } catch {

@@ -187,10 +187,15 @@ let nextCalendarRuleId = 1
 const props = defineProps<{
   domain: LearnDomain | null
   disabled?: boolean
+  /** Режим черновика песочницы: правила редактируются локально и не сохраняются в домен. */
+  draft?: boolean
+  /** Исходный черновик правил (например, из localStorage песочницы). */
+  initialRules?: DomainScheduleRules | null
 }>()
 
 const emit = defineEmits<{
   (e: 'updated', domain: LearnDomain): void
+  (e: 'draft', rules: DomainScheduleRules): void
   (e: 'close'): void
 }>()
 
@@ -1240,6 +1245,17 @@ function firstValidationMessage(): string {
 }
 
 const isPersonal = computed(() => currentDomain.value?.type === 'personal')
+
+const gridEditorLink = computed(() => {
+  const id = currentDomain.value?.id
+  const path = props.draft ? '/domains/sandbox/grid' : '/domains/grid'
+  return id ? `${path}?domain=${id}` : path
+})
+
+const showGridEditorButton = computed(() => (
+  (props.draft === true || !props.disabled)
+  && savedRules.value?.periodical?.enabled === true
+))
 
 const timezoneOptions = computed(() => {
   const zones = new Set<string>(['UTC'])
@@ -2473,6 +2489,18 @@ async function loadDomain(): Promise<void> {
   clearValidationErrors()
 
   try {
+    if (props.draft) {
+      const domain = target
+      const rules = props.initialRules ?? domain.rules ?? { version: 1 }
+      const ruleResponse = await api.get<{ info?: DomainRuleInfo }>(
+        '/learn-domains/' + target.id + '/rule',
+        { refresh: true, silent: true }
+      ).catch(() => null)
+      if (seq !== loadSeq) return
+      applyDomain(domain, cloneValue(rules), ruleResponse?.info ?? null)
+      return
+    }
+
     const [domain, ruleResponse] = await Promise.all([
       api.get<LearnDomain>('/learn-domains/' + target.id, { refresh: true, silent: true }),
       api.get<{ rules: DomainScheduleRules | null, info?: DomainRuleInfo }>('/learn-domains/' + target.id + '/rule', { refresh: true, silent: true })
@@ -2503,6 +2531,19 @@ function cloneValue<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+function rulesPayloadWithOverrides(): { rules: DomainScheduleRules, snapshot: string } {
+  const base = rulesToPayload(rulesForm)
+  const rules = cloneValue(base)
+  const preservesCycleOverrides = (
+    rules.periodical?.enabled === true
+    && rules.periodical.period === 'week'
+  )
+  if (preservesCycleOverrides && savedRules.value?.cycleOverrides !== undefined) {
+    rules.cycleOverrides = cloneValue(savedRules.value.cycleOverrides)
+  }
+  return { rules, snapshot: JSON.stringify(base) }
+}
+
 async function save(): Promise<void> {
   const domain = currentDomain.value
   if (!domain || saving.value || props.disabled) return
@@ -2510,7 +2551,7 @@ async function save(): Promise<void> {
   formError.value = null
   clearValidationErrors()
 
-  const wantsMain = mainDirty.value
+  const wantsMain = !props.draft && mainDirty.value
   const wantsRules = rulesDirty.value
   if (!wantsMain && !wantsRules) return
 
@@ -2533,6 +2574,20 @@ async function save(): Promise<void> {
   let updatedDomain = domain
 
   try {
+    if (props.draft) {
+      const { rules, snapshot } = rulesPayloadWithOverrides()
+      currentDomain.value = { ...domain, rules: cloneValue(rules) }
+      savedRules.value = cloneValue(rules)
+      initialRulesSnapshot.value = snapshot
+      emit('draft', cloneValue(rules))
+      toast.add({
+        title: 'Черновик правил обновлён',
+        description: 'Изменения не записаны в реальный домен',
+        color: 'success'
+      })
+      return
+    }
+
     if (wantsMain) {
       updatedDomain = await api.patch<LearnDomain>('/learn-domains/' + domain.id, {
         title: mainForm.title.trim(),
@@ -2550,7 +2605,7 @@ async function save(): Promise<void> {
     }
 
     if (wantsRules) {
-      const rules = rulesToPayload(rulesForm)
+      const { rules, snapshot } = rulesPayloadWithOverrides()
       const response = await api.put<{ rules?: DomainScheduleRules, info?: DomainRuleInfo, changed_plan_ids?: number[] }>(
         '/learn-domains/' + domain.id + '/rule',
         { rules }
@@ -2559,8 +2614,8 @@ async function save(): Promise<void> {
       const savedRulesPayload = response?.rules ?? rules
       updatedDomain = { ...updatedDomain, rules: savedRulesPayload }
       currentDomain.value = updatedDomain
-      savedRules.value = cloneValue(rules)
-      initialRulesSnapshot.value = JSON.stringify(rules)
+      savedRules.value = cloneValue(savedRulesPayload)
+      initialRulesSnapshot.value = snapshot
       emit('updated', updatedDomain)
       if (response?.changed_plan_ids?.length) {
         toast.add({
@@ -2640,16 +2695,26 @@ async function save(): Promise<void> {
           >
             {{ isDirty ? 'Есть изменения' : 'Без изменений' }}
           </UBadge>
-          <UButton
-            class="ml-auto"
-            icon="i-lucide-undo-2"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            label="Отменить изменения"
-            :disabled="!isDirty || saving || props.disabled"
-            @click="resetAll"
-          />
+          <div class="ml-auto flex items-center gap-1.5">
+            <UButton
+              v-if="showGridEditorButton"
+              :to="gridEditorLink"
+              icon="i-lucide-grid-3x3"
+              color="primary"
+              variant="soft"
+              size="xs"
+              label="Редактировать сетку"
+            />
+            <UButton
+              icon="i-lucide-undo-2"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              label="Отменить изменения"
+              :disabled="!isDirty || saving || props.disabled"
+              @click="resetAll"
+            />
+          </div>
         </div>
 
         <UAlert
@@ -2666,6 +2731,7 @@ async function save(): Promise<void> {
           class="m-0 min-w-0 space-y-3 border-0 p-0"
         >
           <UCollapsible
+            v-if="!props.draft"
             v-model:open="sections.main"
             class="rounded-lg border border-default"
           >
@@ -4314,7 +4380,12 @@ async function save(): Promise<void> {
       class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-default p-3"
     >
       <p class="text-xs text-muted">
-        {{ isDirty ? 'Есть несохранённые изменения' : 'Все изменения сохранены' }}
+        <template v-if="props.draft">
+          {{ isDirty ? 'Есть неприменённые изменения черновика' : 'Черновик применён' }}
+        </template>
+        <template v-else>
+          {{ isDirty ? 'Есть несохранённые изменения' : 'Все изменения сохранены' }}
+        </template>
       </p>
       <div class="flex items-center gap-2">
         <UButton
@@ -4325,7 +4396,7 @@ async function save(): Promise<void> {
         />
         <UButton
           icon="i-lucide-save"
-          label="Сохранить"
+          :label="props.draft ? 'Применить черновик' : 'Сохранить'"
           :loading="saving"
           :disabled="!canSave"
           @click="save"

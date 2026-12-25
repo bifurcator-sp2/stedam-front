@@ -1,6 +1,6 @@
 // app/types/sandbox.ts
 
-import type { TimeWindow, WeekdayCode } from '~/types/domain'
+import type { DomainCycleSlotRef, DomainScheduleRules, TimeWindow, WeekdayCode } from '~/types/domain'
 
 export type SandboxPlanRules = [] | SandboxPlanRulesV1
 
@@ -37,6 +37,14 @@ export interface SandboxPlanDraft {
   colorIndex: number
 }
 
+export interface SandboxVirtualCycleOverride {
+  plan_key: string
+  lesson_number: number
+  action: 'move' | 'remove' | 'add'
+  from?: DomainCycleSlotRef | null
+  to?: DomainCycleSlotRef | null
+}
+
 export type SandboxViewPeriod = 'today-tomorrow' | 'today-week-end' | 'current-month' | 'custom'
 
 export interface SandboxWorkspace {
@@ -49,12 +57,20 @@ export interface SandboxWorkspace {
   viewMode: SandboxViewPeriod
   plans: SandboxPlanDraft[]
   colorCursor: number
+  /** Полный черновик правил домена; null/undefined — используются реальные правила. */
+  domainRulesDraft?: DomainScheduleRules | null
+  /** updated_at домена, с которого начат черновик правил. */
+  domainRulesBaseUpdatedAt?: string | null
+  /** Ручные правки штампа виртуальных планов; уходят как virtual_cycle_overrides. */
+  virtualCycleOverrides?: SandboxVirtualCycleOverride[]
 }
 
 export interface SandboxPreviewRequest {
   learn_domain_id: number
   date_from: string
   date_to: string
+  domain_rules?: DomainScheduleRules
+  virtual_cycle_overrides?: SandboxVirtualCycleOverride[]
   virtual_plans: Array<{
     key: string
     title: string

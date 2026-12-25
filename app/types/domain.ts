@@ -141,6 +141,7 @@ export interface DomainScheduleRules {
   slot_difficulty?: DomainSlotDifficultyProfile
   constraints?: DomainConstraints
   fill_mode?: DomainFillMode
+  cycleOverrides?: DomainCycleOverride[]
 }
 
 export interface DomainTemplate {
@@ -166,6 +167,70 @@ export interface DomainRuleInfoField {
 }
 
 export type DomainRuleInfo = Record<string, DomainRuleInfoField>
+
+export interface DomainCycleEntry {
+  kind: string
+  plane_schedule_id?: number | null
+  object?: string | null
+  object_id?: number | null
+  course_title?: string | null
+  lesson_id?: number | null
+  lesson_number: number
+  plan_key?: string | null
+  manual?: boolean
+}
+
+export interface DomainCycleSlot {
+  week?: number
+  weekday?: WeekdayCode
+  slot?: number
+  start_local: string
+  end_local: string
+  entries: DomainCycleEntry[]
+  conflict?: string
+}
+
+export interface DomainCycleDay {
+  weekday: WeekdayCode
+  weekday_label: string
+  slots: DomainCycleSlot[]
+}
+
+export interface DomainCycleWeek {
+  week: number
+  days: DomainCycleDay[]
+}
+
+export interface DomainCycleTemplate {
+  learn_domain_id: number
+  timezone: string
+  period: DomainPeriodicityPeriod
+  period_length: number
+  weeks: DomainCycleWeek[]
+}
+
+export interface DomainCycleSlotRef {
+  week: number
+  weekday: WeekdayCode
+  slot: number
+}
+
+export interface DomainCycleOverride {
+  plane_schedule_id: number
+  course_id: number
+  lesson_number: number
+  action: 'move' | 'remove' | 'add'
+  from?: DomainCycleSlotRef | null
+  to?: DomainCycleSlotRef | null
+}
+
+export interface DomainCycleOverridesResponse {
+  learn_domain_id: number
+  period: DomainPeriodicityPeriod
+  period_length: number
+  overrides: DomainCycleOverride[]
+  changed_plan_ids: number[]
+}
 
 export interface LearnDomain {
   id: number
