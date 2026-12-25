@@ -572,7 +572,9 @@ const PANEL_OVERLAY_SELECTOR = [
   '[data-radix-popper-content-wrapper]',
   '[role="dialog"]',
   '[role="listbox"]',
-  '[role="menu"]'
+  '[role="menu"]',
+  '[role="option"]',
+  '[data-reka-collection-item]'
 ].join(', ')
 
 /** Правая панель ConstructPanels — последний <aside> в корне компонента. */
@@ -597,6 +599,12 @@ function onDocumentPointerDown(event: PointerEvent): void {
 }
 
 /** Клик вне правой панели и вне строки домена складывает панель. */
+function onDocumentClickCapture(event: MouseEvent): void {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (isPanelContextTarget(target)) pointerDownInPanelContext = true
+}
+
 function onDocumentClick(event: MouseEvent): void {
   if (!settingsOpen.value) return
 
@@ -614,6 +622,7 @@ let mounted = false
 onMounted(() => {
   mounted = true
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  document.addEventListener('click', onDocumentClickCapture, true)
   document.addEventListener('click', onDocumentClick)
   void loadDomains()
 })
@@ -621,6 +630,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stopSlotAutoScroll()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  document.removeEventListener('click', onDocumentClickCapture, true)
   document.removeEventListener('click', onDocumentClick)
 })
 

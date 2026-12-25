@@ -18,6 +18,7 @@ export interface DomainDateRange {
   from: string
   to: string
   windows?: TimeWindow[]
+  weekdays?: WeekdayCode[]
 }
 
 export interface DomainException {
@@ -28,6 +29,8 @@ export interface DomainException {
 export interface DomainUnavailableRange {
   from: string
   to: string
+  windows?: TimeWindow[]
+  weekdays?: WeekdayCode[]
 }
 
 export interface DomainUnavailableSlot {
@@ -68,15 +71,57 @@ export interface DomainLessonPeriod {
   break: number
 }
 
+export interface DomainLessonDay {
+  start_time: string
+  lessons: DomainLessonPeriod[]
+}
+
 export interface DomainLessonWeek {
   start_time: string
   lessons: DomainLessonPeriod[]
+  days?: Partial<Record<WeekdayCode, DomainLessonDay>>
 }
 
 export interface DomainLessonSchedule {
   weekdays?: WeekdayCode[]
   weeks: DomainLessonWeek[]
 }
+
+export interface DomainWeekdayLimits {
+  max_lessons?: number
+  min_lessons?: number
+  max_weight?: number
+}
+
+export interface DomainLimits {
+  max_minutes_per_day?: number
+  max_lessons_per_day?: number
+  max_lessons_per_week?: number
+  min_lessons_per_day?: number
+  max_weight_per_day?: number
+  max_weight_per_week?: number
+  by_weekday?: Partial<Record<WeekdayCode, DomainWeekdayLimits>>
+}
+
+export interface DomainSlotDifficultyProfile {
+  max?: Partial<Record<WeekdayCode, Record<string, number>>>
+  preferred?: Partial<Record<WeekdayCode, Record<string, number>>>
+}
+
+export interface DomainSequenceLimit {
+  enabled?: boolean
+  size: number
+  max_weight: number
+}
+
+export interface DomainConstraints {
+  max_consecutive_lessons?: number
+  max_windows_per_day?: number
+  max_windows_per_week?: number
+  sequence?: DomainSequenceLimit
+}
+
+export type DomainFillMode = 'free' | 'compact' | 'start' | 'end' | 'full'
 
 /** Правила расписания домена, формат v1 (docs/scheduler.md §2.4.2). */
 export interface DomainScheduleRules {
@@ -90,14 +135,37 @@ export interface DomainScheduleRules {
   unavailable_date_ranges?: DomainUnavailableRange[]
   unavailable_dates?: string[]
   unavailable_slots?: DomainUnavailableSlot[]
-  limits?: {
-    max_minutes_per_day: number
-    max_lessons_per_day?: number
-    max_lessons_per_week?: number
-  }
+  limits?: DomainLimits
   subjects?: DomainSubjectRule[]
   holidays?: string[]
+  slot_difficulty?: DomainSlotDifficultyProfile
+  constraints?: DomainConstraints
+  fill_mode?: DomainFillMode
 }
+
+export interface DomainTemplate {
+  key: string
+  title: string
+  description: string
+  rules: DomainScheduleRules
+}
+
+export interface DomainRuleInfoField {
+  type?: string
+  required?: boolean
+  default?: unknown
+  allowed_values?: unknown[]
+  fields?: Record<string, DomainRuleInfoField>
+  items?: DomainRuleInfoField
+  key?: string
+  additional_properties?: DomainRuleInfoField
+  description?: string
+  affects?: string
+  depends_on?: string[]
+  format?: string
+}
+
+export type DomainRuleInfo = Record<string, DomainRuleInfoField>
 
 export interface LearnDomain {
   id: number

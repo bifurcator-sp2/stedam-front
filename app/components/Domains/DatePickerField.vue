@@ -6,6 +6,7 @@ const props = defineProps<{
   ariaLabel?: string
   minDate?: string | null
   maxDate?: string | null
+  disabled?: boolean
 }>()
 
 const model = defineModel<string>({ required: true })
@@ -39,6 +40,15 @@ watch(open, (isOpen) => {
   if (isOpen) syncSelected()
 })
 
+watch(() => props.disabled, (disabled) => {
+  if (disabled) open.value = false
+})
+
+function toggleOpen(): void {
+  if (props.disabled) return
+  open.value = !open.value
+}
+
 function onCalendarUpdate(value: unknown): void {
   if (!value || typeof value !== 'object') return
 
@@ -70,12 +80,14 @@ function clearValue(): void {
   >
     <div
       role="button"
-      tabindex="0"
-      class="w-full cursor-pointer"
+      :tabindex="props.disabled ? -1 : 0"
+      class="w-full"
+      :class="props.disabled ? 'pointer-events-none opacity-60' : 'cursor-pointer'"
       :aria-label="props.ariaLabel ?? 'Выбрать дату'"
+      :aria-disabled="props.disabled ? 'true' : undefined"
       :aria-expanded="open"
-      @keydown.enter.prevent="open = !open"
-      @keydown.space.prevent="open = !open"
+      @keydown.enter.prevent="toggleOpen"
+      @keydown.space.prevent="toggleOpen"
     >
       <UInputDate
         :model-value="displayValue"

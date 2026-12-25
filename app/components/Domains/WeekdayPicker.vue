@@ -35,18 +35,15 @@ function toggle(day: WeekdayCode): void {
     role="group"
     aria-label="Дни недели"
   >
-    <button
+    <UButton
       v-for="day in WEEKDAY_OPTIONS"
       :key="day.value"
-      type="button"
-      class="cursor-pointer rounded-md border border-default px-2 py-1 text-xs font-medium transition-colors"
-      :class="isSelected(day.value)
-        ? 'bg-primary text-inverted'
-        : 'bg-elevated text-muted hover:bg-accented hover:text-highlighted'"
+      :label="day.label"
+      size="xs"
+      :color="isSelected(day.value) ? 'primary' : 'neutral'"
+      :variant="isSelected(day.value) ? 'solid' : 'soft'"
       :aria-pressed="isSelected(day.value)"
       @click="toggle(day.value)"
-    >
-      {{ day.label }}
-    </button>
+    />
   </div>
 </template>
