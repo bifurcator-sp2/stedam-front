@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { CourseListItem } from '~/types/course'
+import type { CoursePlanItem } from '~/types/course'
 
 const emit = defineEmits<{
-  (e: 'course-pressed', course: CourseListItem): void
+  (e: 'course-pressed', course: CoursePlanItem): void
 }>()
 </script>
 

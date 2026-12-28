@@ -1,7 +1,7 @@
 <!-- app/components/Education/StudentCoursesSearch.vue -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import type { CourseListItem, CoursesPage } from '~/types/course'
+import type { CoursePlanItem, CoursePlansPage } from '~/types/course'
 
 interface TaxonomyNode {
   id: number
@@ -16,7 +16,7 @@ const props = withDefaults(defineProps<{
   taxonomyData?: TaxonomyNode[]
   autoRefresh?: boolean
 }>(), {
-  autoRefresh: false,
+  autoRefresh: false
 })
 
 const api = useApi()
@@ -24,12 +24,13 @@ const route = useRoute()
 const router = useRouter()
 
 // Единственное событие компонента: нажатие на курс.
-// Наружу отдаётся весь объект курса из текущего списка.
+// Наружу отдаётся весь объект экземпляра курса из текущего списка.
 const emit = defineEmits<{
-  (e: 'course-pressed', course: CourseListItem): void
+  (e: 'course-pressed', course: CoursePlanItem): void
 }>()
 
-// Эндпоинт курсов ученика: по формату ответа совпадает с courses/.
+// Каталог экземпляров опубликованных курсов из планов расписаний
+// публичных group.teacher-доменов (CoursePlanItem, см. course-api-spec §2.1.1).
 // Внимание: в URL именно дефис — courses/student-courses (не student_courses).
 const STUDENT_COURSES_ENDPOINT = 'courses/student-courses'
 
@@ -58,7 +59,7 @@ const currentPage = computed<number>({
   },
   set(page: number) {
     router.replace({ query: { ...route.query, page: String(page) } })
-  },
+  }
 })
 
 // ==================== Данные Таксономии ====================
@@ -121,7 +122,7 @@ watch(searchInput, (val) => {
 
     if (val.length > 2 || val.length === 0) {
       router.push({
-        query: { ...route.query, search: val || undefined, page: undefined },
+        query: { ...route.query, search: val || undefined, page: undefined }
       })
     }
   }, 500)
@@ -134,14 +135,14 @@ function clearSearch() {
 
   if (currentSearch.value) {
     router.push({
-      query: { ...route.query, search: undefined, page: undefined },
+      query: { ...route.query, search: undefined, page: undefined }
     })
   }
 }
 
 // ==================== Загрузка Курсов Ученика ====================
 
-const data = ref<CoursesPage | null>(null)
+const data = ref<CoursePlansPage | null>(null)
 const pending = ref(false)
 const error = ref<unknown>(null)
 
@@ -154,14 +155,14 @@ async function loadCourses(opts: { refresh?: boolean } = {}) {
   error.value = null
 
   try {
-    const res = await api.get<CoursesPage>(STUDENT_COURSES_ENDPOINT, {
+    const res = await api.get<CoursePlansPage>(STUDENT_COURSES_ENDPOINT, {
       params: {
         page: currentPage.value,
         per_page: PER_PAGE,
         tax_id: currentTaxId.value,
-        search: currentSearch.value || undefined,
+        search: currentSearch.value || undefined
       },
-      refresh: opts.refresh,
+      refresh: opts.refresh
     })
 
     if (seq === requestSeq) data.value = res
@@ -181,14 +182,14 @@ function refresh() {
 
 defineExpose({ refresh })
 
-const courses = computed<CourseListItem[]>(() => data.value?.data ?? [])
+const courses = computed<CoursePlanItem[]>(() => data.value?.data ?? [])
 const meta = computed(() => data.value?.meta ?? null)
 
 // ==================== Нажатие на курс ====================
 
 // Отдаём наружу единственное событие course-pressed
-// с полным объектом курса из текущего списка.
-function onCoursePress(course: CourseListItem) {
+// с полным объектом экземпляра курса из текущего списка.
+function onCoursePress(course: CoursePlanItem) {
   emit('course-pressed', course)
 }
 
@@ -202,15 +203,183 @@ function goToPage(page: number) {
   if (page < 1) return
   currentPage.value = page
 }
+
+// ==================== Запись на экземпляр плана ====================
+
+interface RequestActionFormField {
+  type?: string
+  value?: unknown
+}
+
+interface RequestActionUserRef {
+  id?: number | string
+  name?: unknown
+  [key: string]: unknown
+}
+
+interface RequestActionForm {
+  title?: RequestActionFormField
+  text?: RequestActionFormField
+  approve?: RequestActionFormField
+  user?: RequestActionUserRef
+}
+
+interface RequestActionErrorResponse {
+  error?: string
+  message?: string
+  code?: string
+  user?: RequestActionUserRef
+}
+
+const toast = useToast()
+
+const enrollOpen = ref(false)
+const enrollPlan = ref<CoursePlanItem | null>(null)
+const enrollForm = ref<RequestActionForm | null>(null)
+const enrollFormError = ref<{ text: string, user?: RequestActionUserRef } | null>(null)
+const enrollFormLoading = ref(false)
+const enrolling = ref(false)
+let enrollSeq = 0
+
+// Планы, по которым заявка уже отправлена (или уже существует активная),
+// чтобы не предлагать повторную отправку.
+const requestedPlanIds = ref<Set<number>>(new Set())
+
+function isRequested(plan: CoursePlanItem): boolean {
+  return Boolean(plan.has_pending_request || requestedPlanIds.value.has(plan.plane_schedule_id))
+}
+
+function markRequested(planeScheduleId: number) {
+  const next = new Set(requestedPlanIds.value)
+  next.add(planeScheduleId)
+  requestedPlanIds.value = next
+
+  // Сразу отражаем признак в текущем элементе списка (как его отдаёт API).
+  const item = data.value?.data?.find(p => p.plane_schedule_id === planeScheduleId)
+  if (item) item.has_pending_request = true
+}
+
+function errorStatus(error: unknown): number | undefined {
+  const err = (error && typeof error === 'object' ? error : {}) as {
+    status?: number
+    response?: { status?: number }
+  }
+  return err.status ?? err.response?.status
+}
+
+const enrollFormTitle = computed(() => String(enrollForm.value?.title?.value ?? 'Запись на курс'))
+const enrollFormText = computed(() => String(enrollForm.value?.text?.value ?? ''))
+
+function openEnrollRequest(plan: CoursePlanItem) {
+  if (plan.is_enrolled || plan.has_pending_request || isRequested(plan)) return
+  enrollPlan.value = plan
+  enrollForm.value = null
+  enrollFormError.value = null
+  enrollOpen.value = true
+  void loadEnrollForm(plan)
+}
+
+async function loadEnrollForm(plan: CoursePlanItem): Promise<void> {
+  const seq = ++enrollSeq
+  enrollFormLoading.value = true
+  enrollForm.value = null
+  enrollFormError.value = null
+
+  try {
+    const data = await api.get<RequestActionForm & RequestActionErrorResponse>('/request-action/form', {
+      params: {
+        action: 'StudentToPlaneSchedule',
+        plane_schedule_id: plan.plane_schedule_id
+      },
+      silent: true,
+      refresh: true
+    })
+
+    if (seq !== enrollSeq) return
+
+    const errorText = data?.error || data?.message
+    if (typeof errorText === 'string' && errorText) {
+      if (data.code === 'REQUESTED_ACTION_ALREADY_EXISTS') {
+        markRequested(plan.plane_schedule_id)
+      }
+      enrollFormError.value = { text: errorText, user: data.user }
+      return
+    }
+
+    enrollForm.value = data
+  } catch (error: unknown) {
+    if (seq !== enrollSeq) return
+
+    const status = errorStatus(error)
+    const err = (error && typeof error === 'object' ? error : {}) as {
+      data?: RequestActionErrorResponse
+    }
+    const data = err.data ?? {}
+
+    if (status === 409) markRequested(plan.plane_schedule_id)
+
+    enrollFormError.value = {
+      text: status === 409
+        ? (data.message || 'Заявка уже отправлена и ожидает подтверждения преподавателя')
+        : getApiErrorMessage(error, 'Не удалось получить форму записи'),
+      user: data.user
+    }
+  } finally {
+    if (seq === enrollSeq) enrollFormLoading.value = false
+  }
+}
+
+watch(enrollOpen, (open) => {
+  if (open) return
+  enrollSeq += 1
+  enrollForm.value = null
+  enrollFormError.value = null
+  enrollFormLoading.value = false
+  enrollPlan.value = null
+})
+
+async function submitEnroll(close: () => void) {
+  const plan = enrollPlan.value
+  if (!plan || enrolling.value || !enrollForm.value) return
+
+  enrolling.value = true
+  try {
+    await api.post('/request-action/request', {
+      action: 'StudentToPlaneSchedule',
+      plane_schedule_id: plan.plane_schedule_id,
+      approve: true
+    })
+
+    markRequested(plan.plane_schedule_id)
+
+    toast.add({
+      title: 'Заявка отправлена',
+      description: plan.title || 'Запись на курс',
+      color: 'success',
+      icon: 'i-lucide-send'
+    })
+    close()
+  } catch (error: unknown) {
+    if (errorStatus(error) === 409) markRequested(plan.plane_schedule_id)
+    // Остальные ошибки уже показаны тостом внутри useApi.
+  } finally {
+    enrolling.value = false
+  }
+}
 </script>
 
 <template>
   <div class="flex flex-col gap-5 p-6 max-w-3xl mx-auto w-full">
-
     <!-- === Хлебные крошки над поиском === -->
-    <div v-if="breadcrumbsText" class="mb-1 max-w-full">
+    <div
+      v-if="breadcrumbsText"
+      class="mb-1 max-w-full"
+    >
       <div class="inline-flex items-start gap-1.5 px-3 py-1.5 rounded-md bg-slate-100 dark:bg-slate-800 text-sm font-medium text-slate-600 dark:text-slate-300 max-w-full">
-        <UIcon name="i-lucide-folder-tree" class="w-4 h-4 shrink-0 text-slate-400 mt-[2px]" />
+        <UIcon
+          name="i-lucide-folder-tree"
+          class="w-4 h-4 shrink-0 text-slate-400 mt-[2px]"
+        />
 
         <span class="break-all min-w-0 leading-snug">{{ breadcrumbsText }}</span>
 
@@ -220,7 +389,10 @@ function goToPage(page: number) {
           title="Сбросить фильтр по разделу"
           @click="router.push({ query: { ...route.query, tax: undefined, page: undefined } })"
         >
-          <UIcon name="i-lucide-x" class="w-3.5 h-3.5" />
+          <UIcon
+            name="i-lucide-x"
+            class="w-3.5 h-3.5"
+          />
         </button>
       </div>
     </div>
@@ -236,7 +408,7 @@ function goToPage(page: number) {
         type="text"
         placeholder="Поиск по курсам (от 3-х букв)..."
         class="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:placeholder:text-slate-500 dark:focus:ring-indigo-900"
-      />
+      >
 
       <button
         v-if="searchInput.length > 0"
@@ -245,38 +417,44 @@ function goToPage(page: number) {
         title="Очистить поиск"
         @click="clearSearch"
       >
-        <UIcon name="i-lucide-x" class="h-4 w-4" />
+        <UIcon
+          name="i-lucide-x"
+          class="h-4 w-4"
+        />
       </button>
     </div>
 
     <!-- === Контент с оверлеем === -->
     <LoadingOverlay :loading="pending">
-      <div v-if="error" class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]">
+      <div
+        v-if="error"
+        class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]"
+      >
         Не удалось загрузить курсы
       </div>
-      <div v-else-if="!pending && courses.length === 0" class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]">
+      <div
+        v-else-if="!pending && courses.length === 0"
+        class="py-8 text-center text-sm text-[var(--ui-text-muted,#9ca3af)]"
+      >
         Курсов пока нет
       </div>
 
-      <div v-else class="flex flex-col gap-5">
+      <div
+        v-else
+        class="flex flex-col gap-5"
+      >
         <ul class="flex flex-col gap-2">
-          <li v-for="c in courses" :key="c.id">
-            <div
-              role="button"
-              tabindex="0"
-              class="course-card w-full text-left cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)] rounded-lg"
-              :aria-label="`Открыть курс: ${c.title || c.id}`"
-              @click="onCoursePress(c)"
-              @keydown.enter.prevent="onCoursePress(c)"
-              @keydown.space.prevent="onCoursePress(c)"
-            >
-              <EducationCourseListElement
-                :course="c"
-                :taxonomy-tree="resolvedTaxonomy"
-                emit-open-on="none"
-                @open-taxonomy="onOpenTaxonomy"
-              />
-            </div>
+          <li
+            v-for="c in courses"
+            :key="c.plane_schedule_id"
+          >
+            <EducationCoursePlanElement
+              :plan="c"
+              :request-pending="isRequested(c)"
+              @open="onCoursePress"
+              @enroll="openEnrollRequest"
+              @open-taxonomy="onOpenTaxonomy"
+            />
           </li>
         </ul>
 
@@ -310,5 +488,83 @@ function goToPage(page: number) {
       </div>
     </LoadingOverlay>
 
+    <!-- === Подтверждение записи на экземпляр плана (StudentToPlaneSchedule) === -->
+    <UModal
+      v-model:open="enrollOpen"
+      :title="enrollFormTitle"
+      :description="enrollPlan
+        ? `${enrollPlan.title || 'Курс'} · ${enrollPlan.teacher?.full_name || 'Преподаватель'}`
+        : undefined"
+    >
+      <template #body>
+        <div
+          v-if="enrollFormLoading"
+          class="flex items-center gap-2 py-4 text-sm text-[var(--ui-text-muted,#6b7280)]"
+        >
+          <UIcon
+            name="i-lucide-loader-circle"
+            class="size-4 animate-spin"
+          />
+          Загрузка формы…
+        </div>
+
+        <div
+          v-else-if="enrollFormError"
+          class="flex items-start gap-2 rounded-xl border border-[var(--ui-color-error,#dc2626)]/30 bg-[var(--ui-color-error,#dc2626)]/5 p-4 text-sm leading-relaxed text-[var(--ui-color-error,#dc2626)]"
+        >
+          <UIcon
+            name="i-lucide-triangle-alert"
+            class="mt-0.5 size-4 shrink-0"
+          />
+          <span>
+            <CabinetUserInfoLink
+              :text="enrollFormError.text"
+              :user="enrollFormError.user"
+            />
+          </span>
+        </div>
+
+        <div
+          v-else-if="enrollForm"
+          class="rounded-xl border border-default p-4"
+        >
+          <p
+            v-if="enrollFormText"
+            class="text-sm leading-relaxed text-default"
+          >
+            <CabinetUserInfoLink
+              :text="enrollFormText"
+              :user="enrollForm.user"
+            />
+          </p>
+          <p
+            v-if="enrollPlan"
+            class="mt-2 text-xs text-[var(--ui-text-muted,#6b7280)]"
+          >
+            {{ enrollPlan.title || 'Курс' }}
+            <template v-if="enrollPlan.date_from">
+              · начало {{ new Date(enrollPlan.date_from).toLocaleDateString('ru-RU') }}
+            </template>
+          </p>
+        </div>
+      </template>
+
+      <template #footer="{ close }">
+        <div class="flex w-full items-center justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="ghost"
+            label="Отмена"
+            @click="close"
+          />
+          <UButton
+            label="Записаться"
+            :disabled="!enrollForm || !!enrollFormError"
+            :loading="enrolling"
+            @click="submitEnroll(close)"
+          />
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>

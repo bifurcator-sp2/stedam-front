@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type {
-  DomainCycleEntry,
   DomainCycleOverride,
   DomainCycleOverridesResponse,
   DomainCycleSlotRef,
@@ -39,12 +38,8 @@ const WEEKDAY_LABELS: Record<WeekdayCode, string> = {
   SU: 'Вс'
 }
 
-interface PendingAdd {
-  key: string
-  plane_schedule_id: number
-  course_id: number
-  lesson_number: number
-  to: DomainCycleSlotRef
+interface PendingRealOverride extends DomainCycleOverride {
+  uid: string
 }
 
 interface PendingVirtualOverride extends SandboxVirtualCycleOverride {
@@ -59,10 +54,22 @@ interface VirtualEntryState {
   pendingAddUid?: string
 }
 
+interface RealEntryState {
+  key: string
+  planId: number
+  courseId: number | null
+  lessonNumber: number
+  coord: DomainCycleSlotRef
+  manual: boolean
+  title?: string | null
+  pendingAddUid?: string
+}
+
 type DragPayload
   = | { kind: 'real-course', planId: number, courseId: number }
     | { kind: 'virtual-course', planKey: string }
     | { kind: 'virtual-entry', planKey: string, lessonNumber: number, from: DomainCycleSlotRef }
+    | { kind: 'real-entry', planId: number, courseId: number, lessonNumber: number, from: DomainCycleSlotRef }
 
 interface GridEntryView {
   key: string
@@ -108,6 +115,23 @@ const domain = ref<LearnDomain | null>(null)
 const domainLoading = ref(false)
 const domainError = ref<string | null>(null)
 
+/**
+ * Реальную сетку домена редактирует только его владелец.
+ * В песочнице правки виртуальных курсов доступны при видимости домена.
+ */
+const canEditDomain = computed(() => {
+  const current = domain.value
+  const userId = user.value?.id
+  if (!current || userId == null) return false
+  if (current.type !== 'personal' && current.type !== 'group.teacher') return false
+  return current.user_id === userId
+})
+
+const canEditGrid = computed(() => isSandbox.value || canEditDomain.value)
+
+/** Свойства реального домена в правой панели — только его владельцу. */
+const showDomainProperties = computed(() => isSandbox.value || canEditDomain.value)
+
 const plans = ref<PlaneSchedule[]>([])
 const plansLoading = ref(false)
 const plansError = ref<string | null>(null)
@@ -118,7 +142,7 @@ const cycleTemplate = ref<DomainCycleTemplate | null>(null)
 const cycleLoading = ref(false)
 const templateError = ref<string | null>(null)
 const savedOverrides = ref<DomainCycleOverride[]>([])
-const pendingAdds = ref<PendingAdd[]>([])
+const pendingRealOverrides = ref<PendingRealOverride[]>([])
 const savedVirtualOverrides = ref<SandboxVirtualCycleOverride[]>([])
 const pendingVirtualOverrides = ref<PendingVirtualOverride[]>([])
 const sandboxWorkspace = ref<SandboxWorkspace | null>(null)
@@ -136,7 +160,7 @@ const conflictContext = ref<{ title: string, text: string } | null>(null)
 let domainSeq = 0
 let plansSeq = 0
 let cycleSeq = 0
-let localAddCounter = 0
+let localRealOpCounter = 0
 let localVirtualOpCounter = 0
 
 const requestedDomainId = computed<number | null>(() => {
@@ -177,10 +201,11 @@ const editorEnabled = computed(() => (
   isPeriodical.value
   && isWeekPeriod.value
   && cycleTemplate.value !== null
+  && canEditGrid.value
 ))
 
 const isDirty = computed(() => (
-  pendingAdds.value.length > 0 || pendingVirtualOverrides.value.length > 0
+  pendingRealOverrides.value.length > 0 || pendingVirtualOverrides.value.length > 0
 ))
 
 const plansById = computed(() => {
@@ -198,24 +223,155 @@ const conflictParagraphs = computed(() => {
     .filter(Boolean)
 })
 
-const planLessonNumbers = computed(() => {
-  const map = new Map<number, number[]>()
+/** Фоновые (реальные) уроки из расчётного штампа. */
+const baseRealEntries = computed<RealEntryState[]>(() => {
   const template = cycleTemplate.value
-  if (!template) return map
+  const entries: RealEntryState[] = []
+  if (!template) return entries
 
   for (const week of template.weeks) {
     for (const day of week.days) {
       for (const slot of day.slots) {
+        const weekNumber = slot.week ?? week.week
+        const weekday = slot.weekday ?? day.weekday
+        const slotNumber = typeof slot.slot === 'number' ? slot.slot : null
+        if (slotNumber === null) continue
+        const coord: DomainCycleSlotRef = { week: weekNumber, weekday, slot: slotNumber }
+
         for (const entry of slot.entries) {
-          if (entry.kind !== 'background' || typeof entry.plane_schedule_id !== 'number') continue
-          const list = map.get(entry.plane_schedule_id) ?? []
-          list.push(entry.lesson_number)
-          map.set(entry.plane_schedule_id, list)
+          if (entry.kind !== 'background') continue
+          if (typeof entry.plane_schedule_id !== 'number') continue
+          const plan = plansById.value.get(entry.plane_schedule_id)
+          const courseId = typeof entry.object_id === 'number'
+            ? entry.object_id
+            : (plan?.object_id ?? null)
+          entries.push({
+            key: 'bg:' + entry.plane_schedule_id + ':' + (entry.lesson_id ?? entry.lesson_number) + ':' + entries.length,
+            planId: entry.plane_schedule_id,
+            courseId,
+            lessonNumber: entry.lesson_number,
+            coord: { ...coord },
+            manual: entry.manual === true,
+            title: entry.course_title ?? null
+          })
         }
       }
     }
   }
 
+  return entries
+})
+
+function realEntryIndex(
+  entries: RealEntryState[],
+  planId: number,
+  from: DomainCycleSlotRef,
+  lessonNumber: number
+): number {
+  const fromKey = cycleSlotKey(from)
+  const matches: number[] = []
+  entries.forEach((entry, index) => {
+    if (entry.planId === planId && cycleSlotKey(entry.coord) === fromKey) {
+      matches.push(index)
+    }
+  })
+  if (matches.length === 0) return -1
+  if (matches.length === 1) return matches[0] ?? -1
+
+  const byDisplayedNumber = matches.find(index => entries[index]?.lessonNumber === lessonNumber)
+  return byDisplayedNumber ?? matches[0] ?? -1
+}
+
+function renumberRealPlan(entries: RealEntryState[], planId: number): void {
+  const indices: number[] = []
+  entries.forEach((entry, index) => {
+    if (entry.planId === planId) indices.push(index)
+  })
+  indices.sort((a, b) => (
+    (entries[a]?.lessonNumber ?? 0) - (entries[b]?.lessonNumber ?? 0)
+  ))
+  indices.forEach((index, order) => {
+    const entry = entries[index]
+    if (entry) entry.lessonNumber = order + 1
+  })
+}
+
+/** Реальные уроки с наложенными (ещё не сохранёнными) правками штампа. */
+const projectedRealEntries = computed<RealEntryState[]>(() => {
+  const entries = baseRealEntries.value.map(entry => ({
+    ...entry,
+    coord: { ...entry.coord }
+  }))
+
+  for (const operation of pendingRealOverrides.value) {
+    if (operation.action === 'add') {
+      if (!operation.to) continue
+      let lastLesson = 0
+      for (const entry of entries) {
+        if (entry.planId === operation.plane_schedule_id && entry.lessonNumber > lastLesson) {
+          lastLesson = entry.lessonNumber
+        }
+      }
+      entries.push({
+        key: 'local:' + operation.uid,
+        planId: operation.plane_schedule_id,
+        courseId: operation.course_id,
+        lessonNumber: lastLesson + 1,
+        coord: { ...operation.to },
+        manual: true,
+        title: courseTitles[operation.course_id] ?? null,
+        pendingAddUid: operation.uid
+      })
+      renumberRealPlan(entries, operation.plane_schedule_id)
+      continue
+    }
+
+    if (!operation.from) continue
+    const index = realEntryIndex(
+      entries,
+      operation.plane_schedule_id,
+      operation.from,
+      operation.lesson_number
+    )
+    if (index < 0) continue
+
+    if (operation.action === 'remove') {
+      entries.splice(index, 1)
+      renumberRealPlan(entries, operation.plane_schedule_id)
+      continue
+    }
+
+    if (operation.to) {
+      const current = entries[index]
+      if (current) {
+        current.coord = { ...operation.to }
+        current.manual = true
+      }
+    }
+  }
+
+  return entries
+})
+
+const realEntriesBySlotKey = computed(() => {
+  const map = new Map<string, GridEntryView[]>()
+  for (const entry of projectedRealEntries.value) {
+    const key = cycleSlotKey(entry.coord)
+    const list = map.get(key) ?? []
+    list.push({
+      key: entry.key,
+      planId: entry.planId,
+      courseId: entry.courseId,
+      lessonNumber: entry.lessonNumber,
+      manual: entry.manual,
+      isLocal: Boolean(entry.pendingAddUid),
+      localId: entry.pendingAddUid,
+      coord: { ...entry.coord },
+      pendingAddUid: entry.pendingAddUid,
+      title: entry.title ?? null
+    })
+    map.set(key, list)
+  }
   return map
 })
 
@@ -404,7 +560,10 @@ const overrideCellKeys = computed<Set<string>>(() => {
     add(override.from)
     add(override.to)
   }
-  for (const addPending of pendingAdds.value) add(addPending.to)
+  for (const override of pendingRealOverrides.value) {
+    add(override.from)
+    add(override.to)
+  }
   for (const override of savedVirtualOverrides.value) {
     add(override.from)
     add(override.to)
@@ -431,12 +590,13 @@ const saveOverridesPayload = computed<DomainCycleOverride[]>(() => {
     ...(override.to ? { to: { ...override.to } } : {})
   }))
 
-  const pending = pendingAdds.value.map((add): DomainCycleOverride => ({
-    plane_schedule_id: add.plane_schedule_id,
-    course_id: add.course_id,
-    lesson_number: add.lesson_number,
-    action: 'add',
-    to: { ...add.to }
+  const pending = pendingRealOverrides.value.map((override): DomainCycleOverride => ({
+    plane_schedule_id: override.plane_schedule_id,
+    course_id: override.course_id,
+    lesson_number: override.lesson_number,
+    action: override.action,
+    ...(override.from ? { from: { ...override.from } } : {}),
+    ...(override.to ? { to: { ...override.to } } : {})
   }))
 
   return [...saved, ...pending]
@@ -445,23 +605,6 @@ const saveOverridesPayload = computed<DomainCycleOverride[]>(() => {
 const weekGrids = computed<WeekGrid[]>(() => {
   const template = cycleTemplate.value
   if (!template) return []
-
-  const extras = new Map<string, GridEntryView[]>()
-  for (const add of pendingAdds.value) {
-    const key = cycleSlotKey(add.to)
-    const list = extras.get(key) ?? []
-    list.push({
-      key: 'local:' + add.key,
-      planId: add.plane_schedule_id,
-      courseId: add.course_id,
-      lessonNumber: add.lesson_number,
-      manual: true,
-      isLocal: true,
-      localId: add.key,
-      title: courseTitles[add.course_id] ?? null
-    })
-    extras.set(key, list)
-  }
 
   return template.weeks.map((week): WeekGrid => {
     const days = week.days.map(day => ({
@@ -495,11 +638,7 @@ const weekGrids = computed<WeekGrid[]>(() => {
           ? cycleSlotKey(coord)
           : `${weekNumber}:${weekday}:n:${slot.start_local}`
 
-        const entries = slot.entries
-          .filter(entry => !isSandbox.value || entry.kind !== 'sandbox')
-          .map(entry => toGridEntry(entry))
-        const extra = extras.get(key)
-        if (extra?.length) entries.push(...extra)
+        const entries = [...(realEntriesBySlotKey.value.get(key) ?? [])]
         if (isSandbox.value) {
           const virtualEntries = virtualEntriesBySlotKey.value.get(key)
           if (virtualEntries?.length) entries.push(...virtualEntries)
@@ -530,29 +669,6 @@ const weekGrids = computed<WeekGrid[]>(() => {
 
 function cycleSlotKey(coord: DomainCycleSlotRef): string {
   return `${coord.week}:${coord.weekday}:${coord.slot}`
-}
-
-function toGridEntry(entry: DomainCycleEntry): GridEntryView {
-  const planId = typeof entry.plane_schedule_id === 'number' ? entry.plane_schedule_id : null
-  const plan = planId !== null ? plansById.value.get(planId) : undefined
-  const courseId = typeof entry.object_id === 'number'
-    ? entry.object_id
-    : (plan?.object_id ?? null)
-  const key = entry.kind === 'background'
-    ? `bg:${entry.plane_schedule_id ?? 'p'}:${entry.lesson_id ?? entry.lesson_number}:${entry.lesson_number}`
-    : `${entry.kind}:${entry.plan_key ?? 'x'}:${entry.lesson_number}`
-
-  return {
-    key,
-    planId,
-    courseId,
-    planKey: entry.kind === 'sandbox' ? (entry.plan_key ?? null) : null,
-    lessonNumber: entry.lesson_number,
-    manual: entry.manual === true,
-    isLocal: false,
-    coord: null,
-    title: entry.course_title ?? null
-  }
 }
 
 function courseTitle(courseId: number | null | undefined): string {
@@ -804,7 +920,7 @@ async function loadDomain(): Promise<void> {
   cycleLoading.value = false
   templateError.value = null
   savedOverrides.value = []
-  pendingAdds.value = []
+  pendingRealOverrides.value = []
   savedVirtualOverrides.value = []
   pendingVirtualOverrides.value = []
   saveError.value = null
@@ -855,10 +971,7 @@ function retryCycle(): void {
 }
 
 function nextLessonNumber(planId: number): number {
-  let count = (planLessonNumbers.value.get(planId) ?? []).length
-  for (const add of pendingAdds.value) {
-    if (add.plane_schedule_id === planId) count += 1
-  }
+  const count = projectedRealEntries.value.filter(entry => entry.planId === planId).length
   return count + 1
 }
 
@@ -887,6 +1000,18 @@ function canRemoveVirtualEntry(entry: GridEntryView): boolean {
     .filter(item => item.planKey === entry.planKey).length > 1
 }
 
+function canRemoveRealEntry(entry: GridEntryView): boolean {
+  if (isSandbox.value || entry.planId === null) return false
+  return projectedRealEntries.value
+    .filter(item => item.planId === entry.planId).length > 1
+}
+
+function isDraggableEntry(entry: GridEntryView): boolean {
+  if (!editorEnabled.value || !entry.coord || entry.isLocal) return false
+  if (isSandbox.value) return Boolean(entry.planKey) && !entry.pendingAddUid
+  return entry.planId !== null && entry.courseId !== null && canEditDomain.value
+}
+
 function isDraggingRealPlan(planId: number): boolean {
   const state = dragState.value
   return state?.kind === 'real-course' && state.planId === planId
@@ -907,6 +1032,21 @@ function addPendingVirtualOverride(override: SandboxVirtualCycleOverride): void 
   saveError.value = null
 }
 
+function addPendingRealOverride(override: DomainCycleOverride): PendingRealOverride {
+  const pending: PendingRealOverride = {
+    plane_schedule_id: override.plane_schedule_id,
+    course_id: override.course_id,
+    lesson_number: override.lesson_number,
+    action: override.action,
+    from: override.from ? { ...override.from } : override.from,
+    to: override.to ? { ...override.to } : override.to,
+    uid: `rop-${Date.now()}-${++localRealOpCounter}`
+  }
+  pendingRealOverrides.value.push(pending)
+  saveError.value = null
+  return pending
+}
+
 function canDropSlot(slot: GridSlotView | null): boolean {
   if (!slot || !slot.coord || !editorEnabled.value) return false
   const payload = dragState.value
@@ -921,6 +1061,11 @@ function canDropSlot(slot: GridSlotView | null): boolean {
     if (!isSandbox.value) return false
     const plan = virtualPlansByKey.value.get(payload.planKey)
     return plan ? canAddVirtualPlan(plan) : false
+  }
+
+  if (payload.kind === 'real-entry') {
+    if (isSandbox.value) return false
+    return cycleSlotKey(payload.from) !== cycleSlotKey(slot.coord)
   }
 
   if (!isSandbox.value || !virtualPlansByKey.value.has(payload.planKey)) return false
@@ -969,6 +1114,44 @@ function onVirtualCourseDragStart(plan: SandboxPlanDraft, event: DragEvent): voi
   }
 }
 
+function onRealEntryDragStart(entry: GridEntryView, event: DragEvent): void {
+  if (
+    isSandbox.value
+    || !canEditDomain.value
+    || !editorEnabled.value
+    || entry.isLocal
+    || entry.pendingAddUid
+    || entry.planId === null
+    || entry.courseId === null
+    || !entry.coord
+  ) {
+    event.preventDefault()
+    return
+  }
+
+  dragState.value = {
+    kind: 'real-entry',
+    planId: entry.planId,
+    courseId: entry.courseId,
+    lessonNumber: entry.lessonNumber,
+    from: { ...entry.coord }
+  }
+  dragHoverSlotKey.value = null
+
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', `grid-real-entry:${entry.planId}:${entry.lessonNumber}`)
+  }
+}
+
+function onEntryDragStart(entry: GridEntryView, event: DragEvent): void {
+  if (isSandbox.value && entry.planKey) {
+    onVirtualEntryDragStart(entry, event)
+    return
+  }
+  onRealEntryDragStart(entry, event)
+}
+
 function onVirtualEntryDragStart(entry: GridEntryView, event: DragEvent): void {
   if (
     !isSandbox.value
@@ -1007,7 +1190,10 @@ function onSlotDragOver(slot: GridSlotView | null, event: DragEvent): void {
 
   event.preventDefault()
   if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = dragState.value?.kind === 'virtual-entry' ? 'move' : 'copy'
+    const kind = dragState.value?.kind
+    event.dataTransfer.dropEffect = kind === 'virtual-entry' || kind === 'real-entry'
+      ? 'move'
+      : 'copy'
   }
   dragHoverSlotKey.value = slot.key
 }
@@ -1051,14 +1237,14 @@ function onSlotDrop(slot: GridSlotView | null, event: DragEvent): void {
       return
     }
 
-    pendingAdds.value.push({
-      key: `local-${Date.now()}-${++localAddCounter}`,
+    addPendingRealOverride({
       plane_schedule_id: plan.id,
       course_id: plan.object_id,
       lesson_number: lessonNumber,
+      action: 'add',
+      from: null,
       to
     })
-    saveError.value = null
     clearDrag()
     return
   }
@@ -1078,6 +1264,48 @@ function onSlotDrop(slot: GridSlotView | null, event: DragEvent): void {
       from: null,
       to
     })
+    clearDrag()
+    return
+  }
+
+  if (payload.kind === 'real-entry') {
+    const source = { ...payload.from }
+    if (cycleSlotKey(source) === cycleSlotKey(to)) {
+      clearDrag()
+      return
+    }
+
+    const swapTarget = slot.entries.length === 1 ? slot.entries[0] : null
+    const canSwap = Boolean(
+      swapTarget
+      && swapTarget.planId !== null
+      && swapTarget.courseId !== null
+      && swapTarget.coord
+      && !swapTarget.isLocal
+      && !swapTarget.pendingAddUid
+      && !(swapTarget.planId === payload.planId && swapTarget.lessonNumber === payload.lessonNumber)
+    )
+
+    addPendingRealOverride({
+      plane_schedule_id: payload.planId,
+      course_id: payload.courseId,
+      lesson_number: payload.lessonNumber,
+      action: 'move',
+      from: source,
+      to
+    })
+
+    if (canSwap && swapTarget) {
+      addPendingRealOverride({
+        plane_schedule_id: swapTarget.planId!,
+        course_id: swapTarget.courseId!,
+        lesson_number: swapTarget.lessonNumber,
+        action: 'move',
+        from: { ...swapTarget.coord! },
+        to: { ...source }
+      })
+    }
+
     clearDrag()
     return
   }
@@ -1117,8 +1345,8 @@ function onSlotDrop(slot: GridSlotView | null, event: DragEvent): void {
   clearDrag()
 }
 
-function removePendingAdd(key: string): void {
-  pendingAdds.value = pendingAdds.value.filter(add => add.key !== key)
+function removePendingRealOverride(uid: string): void {
+  pendingRealOverrides.value = pendingRealOverrides.value.filter(operation => operation.uid !== uid)
 }
 
 function removeVirtualEntry(entry: GridEntryView): void {
@@ -1142,6 +1370,28 @@ function removeVirtualEntry(entry: GridEntryView): void {
   })
 }
 
+function removeRealEntry(entry: GridEntryView): void {
+  if (isSandbox.value || !editorEnabled.value || !canEditDomain.value) return
+  if (
+    entry.planId === null
+    || entry.courseId === null
+    || !entry.coord
+    || entry.isLocal
+    || !canRemoveRealEntry(entry)
+  ) {
+    return
+  }
+
+  addPendingRealOverride({
+    plane_schedule_id: entry.planId,
+    course_id: entry.courseId,
+    lesson_number: entry.lessonNumber,
+    action: 'remove',
+    from: { ...entry.coord },
+    to: null
+  })
+}
+
 function overrideTouchesKey(
   override: { from?: DomainCycleSlotRef | null, to?: DomainCycleSlotRef | null },
   key: string
@@ -1153,6 +1403,7 @@ function overrideTouchesKey(
 }
 
 function showCellReset(cell: GridCell): boolean {
+  if (!editorEnabled.value) return false
   const coord = cell.slot?.coord
   if (!coord || !cellHasOverrides(coord)) return false
   return !cell.slot?.entries.some(entry => (
@@ -1169,6 +1420,9 @@ function entryButtonTitle(
   if (isSandbox.value && entry.planKey && !canRemoveVirtualEntry(entry)) {
     return 'Нельзя убрать последний урок курса'
   }
+  if (!isSandbox.value && entry.planId !== null && !entry.isLocal && !canRemoveRealEntry(entry)) {
+    return 'Нельзя убрать последний урок курса'
+  }
   return 'Убрать урок из штампа'
 }
 
@@ -1177,7 +1431,10 @@ function entryButtonDisabled(
   coord: DomainCycleSlotRef | null | undefined
 ): boolean {
   if (cellHasOverrides(coord)) return false
-  return isSandbox.value && Boolean(entry.planKey) && !canRemoveVirtualEntry(entry)
+  if (isSandbox.value) {
+    return Boolean(entry.planKey) && !canRemoveVirtualEntry(entry)
+  }
+  return entry.planId !== null && !entry.isLocal && !canRemoveRealEntry(entry)
 }
 
 function handleEntryButton(
@@ -1189,11 +1446,15 @@ function handleEntryButton(
     return
   }
   if (entry.isLocal && entry.localId) {
-    removePendingAdd(entry.localId)
+    removePendingRealOverride(entry.localId)
     return
   }
   if (isSandbox.value && entry.planKey) {
     removeVirtualEntry(entry)
+    return
+  }
+  if (!isSandbox.value) {
+    removeRealEntry(entry)
   }
 }
 
@@ -1205,13 +1466,15 @@ async function resetCell(coord: DomainCycleSlotRef | null | undefined): Promise<
   resettingCellKey.value = key
   saveError.value = null
 
-  const pendingRealBefore = pendingAdds.value.slice()
+  const pendingRealBefore = pendingRealOverrides.value.slice()
   const pendingVirtualBefore = pendingVirtualOverrides.value.slice()
   const savedRealBefore = savedOverrides.value.slice()
   const savedVirtualBefore = savedVirtualOverrides.value.slice()
 
   try {
-    pendingAdds.value = pendingAdds.value.filter(add => cycleSlotKey(add.to) !== key)
+    pendingRealOverrides.value = pendingRealOverrides.value.filter(
+      override => !overrideTouchesKey(override, key)
+    )
     pendingVirtualOverrides.value = pendingVirtualOverrides.value.filter(
       override => !overrideTouchesKey(override, key)
     )
@@ -1274,7 +1537,7 @@ async function resetCell(coord: DomainCycleSlotRef | null | undefined): Promise<
       await loadCycle(current.id, false)
     }
   } catch (error) {
-    pendingAdds.value = pendingRealBefore
+    pendingRealOverrides.value = pendingRealBefore
     pendingVirtualOverrides.value = pendingVirtualBefore
     savedOverrides.value = savedRealBefore
     savedVirtualOverrides.value = savedVirtualBefore
@@ -1328,7 +1591,7 @@ async function saveChanges(): Promise<void> {
 
       savedVirtualOverrides.value = cloneVirtualOverrides(proposedOverrides)
       pendingVirtualOverrides.value = []
-      pendingAdds.value = []
+      pendingRealOverrides.value = []
       cycleTemplate.value = template
       rememberTemplateTitles(template)
       toast.add({
@@ -1348,7 +1611,7 @@ async function saveChanges(): Promise<void> {
     savedOverrides.value = Array.isArray(response?.overrides)
       ? response.overrides
       : saveOverridesPayload.value
-    pendingAdds.value = []
+    pendingRealOverrides.value = []
 
     const changed = response?.changed_plan_ids?.length ?? 0
     toast.add({
@@ -1397,9 +1660,9 @@ onBeforeUnmount(() => {
       data-grid-panels
       :main-title="pageTitle"
       left-title="Курсы домена"
-      right-title="Свойства домена"
+      :right-title="showDomainProperties ? 'Свойства домена' : ''"
       :display-left="true"
-      :display-right="true"
+      :display-right="showDomainProperties"
       :display-viewport-selector="false"
       :default-left-width="300"
       :min-left-width="240"
@@ -1425,8 +1688,9 @@ onBeforeUnmount(() => {
             v-if="editorEnabled"
             class="rounded-lg border border-default bg-elevated/30 px-2.5 py-2 text-xs leading-relaxed text-muted"
           >
-            Перетащите название курса в нужный слот штампа — в него добавится
-            следующий урок курса. Кнопка ↺ возвращает ячейку к расчётному состоянию.
+            Перетащите курс из панели в нужный слот штампа, чтобы добавить
+            следующий урок. Уроки на сетке можно переносить между слотами и
+            удалять кнопкой ×. Кнопка ↺ возвращает ячейку к расчётному состоянию.
           </p>
 
           <UAlert
@@ -1657,6 +1921,15 @@ onBeforeUnmount(() => {
                   description="Перестановки и добавление уроков в штампе поддерживаются только для периодического домена с периодом «неделя»."
                 />
 
+                <UAlert
+                  v-if="!isSandbox && !canEditDomain"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-lock"
+                  title="Редактирование сетки недоступно"
+                  description="Изменять сетку расписания может только владелец домена."
+                />
+
                 <div class="flex flex-wrap items-center gap-2">
                   <UBadge
                     color="primary"
@@ -1685,8 +1958,9 @@ onBeforeUnmount(() => {
                   v-if="editorEnabled"
                   class="text-xs leading-relaxed text-muted"
                 >
-                  Названия курсов из левой панели перетаскиваются в слоты штампа.
-                  Уроки на сетке показаны без конкретных дат.
+                  Названия курсов из левой панели перетаскиваются в слоты штампа —
+                  так добавляется следующий урок. Уроки на сетке можно переносить
+                  между слотами и удалять. Уроки показаны без конкретных дат.
                 </p>
 
                 <div
@@ -1771,12 +2045,12 @@ onBeforeUnmount(() => {
                                     entry.isLocal
                                       ? 'border-primary/50 bg-primary/5'
                                       : 'border-default/50 bg-elevated/20',
-                                    isSandbox && entry.planKey
+                                    isDraggableEntry(entry)
                                       ? 'cursor-grab active:cursor-grabbing'
                                       : ''
                                   ]"
-                                  :draggable="isSandbox && !!entry.planKey && !entry.pendingAddUid && editorEnabled"
-                                  @dragstart="onVirtualEntryDragStart(entry, $event)"
+                                  :draggable="isDraggableEntry(entry)"
+                                  @dragstart="onEntryDragStart(entry, $event)"
                                   @dragend="onCourseDragEnd"
                                 >
                                   <span
@@ -1796,7 +2070,7 @@ onBeforeUnmount(() => {
                                     title="Урок поставлен вручную"
                                   />
                                   <button
-                                    v-if="entry.isLocal && entry.localId"
+                                    v-if="editorEnabled && entry.isLocal && entry.localId"
                                     type="button"
                                     class="inline-flex shrink-0 cursor-pointer items-center rounded p-0.5 text-muted transition-colors hover:bg-error/10 hover:text-error"
                                     :title="entryButtonTitle(entry, cell.slot.coord)"
@@ -1811,7 +2085,7 @@ onBeforeUnmount(() => {
                                     />
                                   </button>
                                   <button
-                                    v-if="isSandbox && entry.planKey"
+                                    v-if="(isSandbox && entry.planKey) || (editorEnabled && canEditDomain && !isSandbox && entry.planId !== null && entry.courseId !== null && !entry.isLocal)"
                                     type="button"
                                     draggable="false"
                                     class="inline-flex shrink-0 cursor-pointer items-center rounded p-0.5 text-muted transition-colors hover:bg-error/10 hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
@@ -1925,7 +2199,7 @@ onBeforeUnmount(() => {
 
       <template #right>
         <SettingsPanel
-          v-if="domain"
+          v-if="showDomainProperties && domain"
           :domain="domain"
           :draft="isSandbox"
           :initial-rules="isSandbox ? effectiveRules : null"
@@ -1934,7 +2208,7 @@ onBeforeUnmount(() => {
         />
 
         <div
-          v-else-if="domainLoading"
+          v-else-if="showDomainProperties && domainLoading"
           class="space-y-3 p-3"
         >
           <USkeleton class="h-5 w-40" />
@@ -1943,7 +2217,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-else
+          v-else-if="showDomainProperties"
           class="p-3"
         >
           <UAlert

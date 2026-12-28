@@ -44,13 +44,57 @@ export interface CourseListItem {
 
 // ==================== API: страница ====================
 
+export interface CoursesMeta {
+  current_page: number
+  per_page: number
+  has_more_pages: boolean
+  from: number | null
+  to: number | null
+}
+
 export interface CoursesPage {
   data: CourseListItem[]
-  meta: {
-    current_page: number
-    per_page: number
-    has_more_pages: boolean
-    from: number | null
-    to: number | null
-  }
+  meta: CoursesMeta
+}
+
+// ==================== Каталог курсов из расписаний (student-courses) ====================
+
+export interface CoursePlanTeacher {
+  id: number
+  full_name: string | null
+  city: string | null
+}
+
+export interface CoursePlanBreadcrumb {
+  id: number
+  title: string
+}
+
+/**
+ * Экземпляр опубликованного курса в плане расписания публичного
+ * group.teacher-домена. Каждый план даёт отдельную строку каталога,
+ * поэтому уникальный ключ — plane_schedule_id (он же id).
+ */
+export interface CoursePlanItem {
+  id: number
+  plane_schedule_id: number
+  course_id: number
+  title: string
+  description: string
+  date_from: string
+  teacher_id: number | null
+  teacher: CoursePlanTeacher | null
+  lessons_count: number | null
+  weight: number | null
+  tax_id: number | null
+  breadcrumbs: CoursePlanBreadcrumb[]
+  is_enrolled: boolean
+  was_enrolled: boolean
+  /** Есть активная заявка StudentToPlaneSchedule на этот plane_schedule_id. */
+  has_pending_request: boolean
+}
+
+export interface CoursePlansPage {
+  data: CoursePlanItem[]
+  meta: CoursesMeta
 }

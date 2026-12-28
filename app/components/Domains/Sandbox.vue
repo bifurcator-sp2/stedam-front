@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import ConstructPanels from '~/components/Constructor/ConstructPanels.vue'
 import SettingsPanel from '~/components/Domains/SettingsPanel.vue'
+import PlanSchedulePanel from '~/components/Domains/PlanSchedulePanel.vue'
 import SandboxPlanPanel from '~/components/Domains/SandboxPlanPanel.vue'
 import SandboxAddPlanModal from '~/components/Domains/SandboxAddPlanModal.vue'
-import type { DomainScheduleRules, LearnDomain } from '~/types/domain'
+import ScheduleCalendar from '~/components/Domains/ScheduleCalendar.vue'
+import ScheduleGantt from '~/components/Domains/ScheduleGantt.vue'
+import type { DomainScheduleRules, LearnDomain, PlaneSchedule } from '~/types/domain'
 import type {
   SandboxDay,
   SandboxPlanDraft,
@@ -19,108 +22,25 @@ import type {
   SlotExplanationEntry,
   SlotExplanationResponse
 } from '~/types/sandbox'
+import type {
+  ScheduleGanttData,
+  ScheduleGanttRow,
+  ScheduleGanttRowInput,
+  ScheduleViewWeek
+} from '~/utils/scheduleViews'
+import {
+  buildScheduleCalendarWeeks,
+  buildScheduleGanttData,
+  buildScheduleViewWeeks,
+  schedulePlanColor,
+  SCHEDULE_PERIOD_OPTIONS
+} from '~/utils/scheduleViews'
 
 interface GridDay extends SandboxDay {
   placeholder?: boolean
 }
 
-interface GridWeek {
-  key: string
-  label: string
-  days: GridDay[]
-}
-
-interface CalendarLessonBlock {
-  slot: SandboxSlot
-  hasEntries: boolean
-  startMin: number
-  endMin: number
-  startLabel: string
-  endLabel: string
-  breakMinutes: number | null
-  topPct: number
-  heightPct: number
-}
-
-interface CalendarDayColumn {
-  day: GridDay
-  blocks: CalendarLessonBlock[]
-}
-
-interface CalendarWeek {
-  week: GridWeek
-  startMin: number
-  endMin: number
-  startLabel: string
-  endLabel: string
-  heightPx: number
-  dayColumns: CalendarDayColumn[]
-  hasLessons: boolean
-}
-
-interface HoveredCalendarLesson {
-  weekKey: string
-  date: string
-  startLabel: string
-  breakMinutes: number | null
-  topPct: number
-}
-
 type ScheduleView = 'grid' | 'gantt'
-
-function parseSandboxClockTime(value: string | null | undefined): number | null {
-  if (!value) return null
-  const match = /^(\d{1,2}):(\d{2})/.exec(value)
-  if (!match) return null
-  return Number(match[1]) * 60 + Number(match[2])
-}
-
-function formatSandboxClockTime(minutes: number): string {
-  const normalized = ((minutes % 1440) + 1440) % 1440
-  return String(Math.floor(normalized / 60)).padStart(2, '0') + ':' + String(normalized % 60).padStart(2, '0')
-}
-
-const WEEKDAY_HEADERS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
-
-const VIEW_PERIOD_OPTIONS: Array<{ label: string, value: SandboxViewPeriod }> = [
-  { label: 'Сегодня и завтра', value: 'today-tomorrow' },
-  { label: 'Текущая неделя', value: 'today-week-end' },
-  { label: 'Текущий месяц', value: 'current-month' },
-  { label: 'Выбор диапазона', value: 'custom' }
-]
-
-interface GanttRow {
-  id: string
-  kind: 'sandbox' | 'background'
-  title: string
-  colorIndex: number
-  dateFrom: string
-  dateTo: string | null
-  startMs: number | null
-  endMs: number | null
-  leftPct: number
-  widthPct: number
-  status: 'ok' | 'error' | null
-  errorMessage: string | null
-  slotTicks: Array<{ pct: number, iso: string }>
-  slotSegments: Array<{ startPct: number, widthPct: number, startIso: string, endIso: string }>
-}
-
-interface GanttTickTooltip {
-  text: string
-  x: number
-  y: number
-}
-
-type GanttRawRow = Omit<GanttRow, 'leftPct' | 'widthPct' | 'slotTicks' | 'slotSegments'> & {
-  slotRanges: Array<{ startMs: number, endMs: number }>
-}
-
-interface GanttData {
-  rows: GanttRow[]
-  rangeStartIso: string
-  rangeEndIso: string
-}
 
 interface PreviewErrorState {
   message: string
@@ -153,7 +73,7 @@ const api = useApi()
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
-const { user } = useAuth()
+const { user, hasRole } = useAuth()
 
 const personalDomain = ref<LearnDomain | null>(null)
 const teacherDomain = ref<LearnDomain | null>(null)
@@ -163,7 +83,6 @@ const domainsLoading = ref(true)
 const queryWarning = ref<string | null>(null)
 
 const selectedDomainId = ref<number | null>(null)
-const hoveredCalendarLesson = ref<HoveredCalendarLesson | null>(null)
 const isMobile = useMediaQuery('(max-width: 767.98px)')
 
 function defaultViewPeriod(): Exclude<SandboxViewPeriod, 'custom'> {
@@ -174,27 +93,20 @@ const workspace = reactive<SandboxWorkspace>(
   createSandboxDefaultWorkspace('UTC', defaultViewPeriod())
 )
 
-const rightPanelKind = ref<'domain' | 'plan' | null>(null)
+const rightPanelKind = ref<'domain' | 'plan' | 'real-plan' | null>(null)
 const rightPanelOpen = ref(false)
 const selectedPlanKey = ref<string | null>(null)
+const selectedRealPlanId = ref<number | null>(null)
+const selectedRealPlan = ref<PlaneSchedule | null>(null)
+const realPlanLoading = ref(false)
+const realPlanError = ref<string | null>(null)
+let realPlanSeq = 0
 const addPlanOpen = ref(false)
 const settingsResetVersion = ref(0)
 
 const previewResult = ref<SandboxPreviewResponse | null>(null)
 const previewLoading = ref(false)
 const scheduleView = ref<ScheduleView>('grid')
-const ganttZoom = ref(1)
-const ganttScrollRef = ref<HTMLElement | null>(null)
-const ganttTickTooltip = ref<GanttTickTooltip | null>(null)
-const ganttHoverPct = ref<number | null>(null)
-const ganttHoverIso = ref('')
-const ganttNowMs = ref(Date.now())
-let ganttNowTimer: ReturnType<typeof setInterval> | null = null
-const ganttTrackStyle = computed(() => ({ width: `${ganttZoom.value * 100}%` }))
-const ganttZoomLabel = computed(() => `${Math.round(ganttZoom.value * 100)}%`)
-
-const GANTT_MIN_ZOOM = 1
-const GANTT_MAX_ZOOM = 30
 const previewError = ref<PreviewErrorState | null>(null)
 const planErrors = ref<Record<string, string>>({})
 const dragPayload = ref<DragPayload | null>(null)
@@ -222,18 +134,7 @@ let previewTimer: ReturnType<typeof setTimeout> | null = null
 let mounted = false
 let hasLocalDraft = false
 
-const PALETTE = [
-  '#2563eb',
-  '#16a34a',
-  '#dc2626',
-  '#d97706',
-  '#7c3aed',
-  '#db2777',
-  '#0891b2',
-  '#65a30d',
-  '#9333ea',
-  '#ea580c'
-]
+const planColor = schedulePlanColor
 
 const domains = computed<LearnDomain[]>(() => {
   const list: LearnDomain[] = []
@@ -268,7 +169,17 @@ const rightPanelVisible = computed(() => {
 const rightPanelTitle = computed(() => {
   if (rightPanelKind.value === 'domain') return 'Настройки домена'
   if (rightPanelKind.value === 'plan') return 'Свойства курса'
+  if (rightPanelKind.value === 'real-plan') return 'Свойства расписания курса'
   return ''
+})
+
+const canEditSelectedDomain = computed(() => {
+  const domain = selectedDomain.value
+  const userId = user.value?.id
+  if (!domain || userId == null) return false
+  if (domain.type === 'personal') return domain.user_id === userId
+  if (domain.type === 'group.teacher') return hasRole('teacher') && domain.user_id === userId
+  return false
 })
 
 const sandboxSettingsKey = computed(() => (
@@ -285,6 +196,8 @@ const mainTitle = computed(() => {
 const displayTimeZone = computed(() => {
   return previewResult.value?.timezone || selectedDomain.value?.timezone || 'UTC'
 })
+
+const calendarTodayDate = computed(() => todayInTimeZone(displayTimeZone.value))
 
 const isPeriodicalDomain = computed(() => {
   return (workspace.domainRulesDraft ?? selectedDomain.value?.rules)?.periodical?.enabled === true
@@ -407,159 +320,20 @@ const usesFullWeekCalendar = computed(() => (
   || workspace.viewMode === 'custom'
 ))
 
-const weeks = computed<GridWeek[]>(() => {
-  const showFullWeeks = usesFullWeekCalendar.value
-  const days = (previewResult.value?.days ?? []).filter(day => (
-    workspace.viewMode !== 'today-week-end' || day.slots.length > 0 || day.holiday === true
-  ))
-  const byDate = new Map<string, SandboxDay>()
-  const weekStarts = new Set<string>()
-
-  if (workspace.viewMode === 'today-week-end') {
-    weekStarts.add(sandboxWeekStart(workspace.viewFrom))
-  }
-
-  for (const day of days) {
-    byDate.set(day.date, day)
-    weekStarts.add(sandboxWeekStart(day.date))
-  }
-
-  return Array.from(weekStarts)
-    .sort((a, b) => a.localeCompare(b))
-    .map((start) => {
-      const weekDays: GridDay[] = []
-
-      for (let offset = 0; offset < 7; offset += 1) {
-        const date = addDaysToSandboxLocalDate(start, offset)
-        const day = byDate.get(date)
-        if (day) {
-          weekDays.push(day)
-        } else if (showFullWeeks) {
-          weekDays.push({ date, slots: [], placeholder: true })
-        }
-      }
-
-      const firstDate = weekDays[0]?.date ?? start
-      const lastDate = weekDays[weekDays.length - 1]?.date ?? start
-
-      return {
-        key: start,
-        label: `${formatSandboxLocalDate(firstDate)} — ${formatSandboxLocalDate(lastDate)}`,
-        days: weekDays
-      }
-    })
-})
-
-const calendarWeeks = computed<CalendarWeek[]>(() => {
-  return weeks.value.map((week) => {
-    const parsedDays = week.days.map((day) => {
-      const slots = day.slots
-        .map(slot => ({
-          slot,
-          startMin: parseSandboxClockTime(slot.start_local),
-          endMin: parseSandboxClockTime(slot.end_local)
-        }))
-        .filter((item): item is { slot: SandboxSlot, startMin: number, endMin: number } => (
-          item.startMin !== null
-          && item.endMin !== null
-          && item.endMin > item.startMin
-        ))
-        .sort((a, b) => a.startMin - b.startMin)
-      return { day, slots }
-    })
-
-    let scheduleStart = Number.POSITIVE_INFINITY
-    let scheduleLastSlotStart = Number.NEGATIVE_INFINITY
-    let scheduleLastSlotEnd = Number.NEGATIVE_INFINITY
-    let scheduleLastSlotHasEntries = false
-    let lessonStart = Number.POSITIVE_INFINITY
-
-    for (const { slots } of parsedDays) {
-      for (const item of slots) {
-        scheduleStart = Math.min(scheduleStart, item.startMin)
-        if (item.startMin > scheduleLastSlotStart) {
-          scheduleLastSlotStart = item.startMin
-          scheduleLastSlotEnd = item.endMin
-          scheduleLastSlotHasEntries = item.slot.entries.length > 0
-        } else if (item.startMin === scheduleLastSlotStart) {
-          scheduleLastSlotEnd = Math.max(scheduleLastSlotEnd, item.endMin)
-          scheduleLastSlotHasEntries = scheduleLastSlotHasEntries || item.slot.entries.length > 0
-        }
-        if (item.slot.entries.length > 0) {
-          lessonStart = Math.min(lessonStart, item.startMin)
-        }
-      }
-    }
-
-    const hasLessons = Number.isFinite(lessonStart) && Number.isFinite(scheduleStart)
-    const hasSlots = Number.isFinite(scheduleStart) && Number.isFinite(scheduleLastSlotStart)
-    // Если последний слот занят, его конец нужен, чтобы урок не обрезался снизу.
-    const rangeStart = hasSlots ? scheduleStart : 0
-    const candidateRangeEnd = hasSlots ? scheduleLastSlotStart : 0
-    const rangeEnd = hasSlots
-      ? (
-          scheduleLastSlotHasEntries
-            ? scheduleLastSlotEnd
-            : (candidateRangeEnd > rangeStart ? candidateRangeEnd : scheduleLastSlotEnd)
-        )
-      : 0
-    const hasRange = hasSlots && Number.isFinite(rangeStart) && Number.isFinite(rangeEnd) && rangeEnd > rangeStart
-    const rangeMinutes = hasRange ? rangeEnd - rangeStart : 0
-    const duration = hasRange ? rangeMinutes : 1
-    const heightPx = hasRange
-      ? Math.max(200, Math.min(560, Math.round(rangeMinutes * 1.4)))
-      : 200
-
-    const dayColumns = parsedDays.map(({ day, slots }) => {
-      const blocks: CalendarLessonBlock[] = []
-      slots.forEach((item, index) => {
-        // Пустые слоты остаются только для неритмичных доменов — как цели drag&drop.
-        if (isPeriodicalDomain.value && item.slot.entries.length === 0) return
-        const next = slots[index + 1]
-        const breakMinutes = next ? Math.max(0, Math.round(next.startMin - item.endMin)) : null
-        blocks.push({
-          slot: item.slot,
-          hasEntries: item.slot.entries.length > 0,
-          startMin: item.startMin,
-          endMin: item.endMin,
-          startLabel: formatSandboxClockTime(item.startMin),
-          endLabel: formatSandboxClockTime(item.endMin),
-          breakMinutes,
-          topPct: ((item.startMin - rangeStart) / duration) * 100,
-          heightPct: ((item.endMin - item.startMin) / duration) * 100
-        })
-      })
-      return { day, blocks }
-    })
-
-    return {
-      week,
-      startMin: hasRange ? rangeStart : 0,
-      endMin: hasRange ? rangeEnd : 0,
-      startLabel: hasRange ? formatSandboxClockTime(rangeStart) : '',
-      endLabel: hasRange ? formatSandboxClockTime(rangeEnd) : '',
-      heightPx,
-      dayColumns,
-      hasLessons
-    }
+const weeks = computed<ScheduleViewWeek<GridDay>[]>(() => (
+  buildScheduleViewWeeks({
+    days: previewResult.value?.days ?? [],
+    viewFrom: workspace.viewFrom,
+    viewMode: workspace.viewMode,
+    createPlaceholderDay: date => ({ date, slots: [], placeholder: true })
   })
-})
+))
 
-function onCalendarLessonEnter(calendar: CalendarWeek, column: CalendarDayColumn, block: CalendarLessonBlock): void {
-  hoveredCalendarLesson.value = {
-    weekKey: calendar.week.key,
-    date: column.day.date,
-    startLabel: block.startLabel,
-    breakMinutes: block.breakMinutes,
-    topPct: block.topPct
-  }
-}
+const calendarWeeks = computed(() => (
+  buildScheduleCalendarWeeks(weeks.value, isPeriodicalDomain.value)
+))
 
-function clearCalendarLessonHover(): void {
-  hoveredCalendarLesson.value = null
-}
-
-const ganttData = computed<GanttData>(() => {
+const ganttData = computed<ScheduleGanttData>(() => {
   const result = previewResult.value
   if (!result) {
     return { rows: [], rangeStartIso: '', rangeEndIso: '' }
@@ -624,7 +398,7 @@ const ganttData = computed<GanttData>(() => {
     }
   }
 
-  const rawRows: GanttRawRow[] = []
+  const rawRows: ScheduleGanttRowInput[] = []
 
   for (const plan of result.plans) {
     const draft = workspacePlanByKey.value[plan.key]
@@ -633,7 +407,7 @@ const ganttData = computed<GanttData>(() => {
     const ranges = sandboxSlotRanges.get(plan.key)
     rawRows.push({
       id: `sandbox:${plan.key}`,
-      kind: 'sandbox',
+      kind: 'plan',
       title: plan.title || draft?.title || plan.key,
       colorIndex: draft?.colorIndex ?? 0,
       dateFrom: plan.date_from,
@@ -668,251 +442,13 @@ const ganttData = computed<GanttData>(() => {
         .map(([rangeStart, rangeEnd]) => ({ startMs: rangeStart, endMs: rangeEnd }))
     }))
 
-  const rowsRaw = [...rawRows, ...backgroundRows]
-  const timeZone = result.timezone || selectedDomain.value?.timezone || 'UTC'
-  const rangeStartIso = sandboxLocalDateStartIso(workspace.viewFrom, timeZone)
-  const rangeEndIso = sandboxLocalDateEndIso(workspace.viewTo, timeZone)
-  const minMs = Date.parse(rangeStartIso)
-  const maxMs = Date.parse(rangeEndIso)
-
-  if (!rangeStartIso || !rangeEndIso || !Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs <= minMs) {
-    return {
-      rows: rowsRaw.map(row => ({
-        ...row,
-        leftPct: 0,
-        widthPct: 0,
-        slotTicks: [],
-        slotSegments: []
-      })),
-      rangeStartIso: '',
-      rangeEndIso: ''
-    }
-  }
-
-  const span = maxMs - minMs
-  const rows = rowsRaw.map((row) => {
-    const slotTicks = row.slotRanges
-      .map(range => ({
-        pct: ((range.startMs - minMs) / span) * 100,
-        iso: new Date(range.startMs).toISOString()
-      }))
-      .filter(tick => tick.pct >= 0 && tick.pct <= 100)
-
-    const slotSegments = row.slotRanges
-      .map((range) => {
-        const start = Math.max(range.startMs, minMs)
-        const end = Math.min(range.endMs, maxMs)
-        if (end <= minMs || start >= maxMs || end <= start) return null
-        return {
-          startPct: ((start - minMs) / span) * 100,
-          widthPct: ((end - start) / span) * 100,
-          startIso: new Date(range.startMs).toISOString(),
-          endIso: new Date(range.endMs).toISOString()
-        }
-      })
-      .filter((segment): segment is { startPct: number, widthPct: number, startIso: string, endIso: string } => Boolean(segment))
-
-    if (
-      row.startMs === null
-      || row.endMs === null
-      || row.endMs <= minMs
-      || row.startMs >= maxMs
-    ) {
-      return { ...row, leftPct: 0, widthPct: 0, slotTicks, slotSegments }
-    }
-
-    const clippedStart = Math.max(row.startMs, minMs)
-    const clippedEnd = Math.min(row.endMs, maxMs)
-    const leftPct = ((clippedStart - minMs) / span) * 100
-    const widthPct = ((clippedEnd - clippedStart) / span) * 100
-
-    return {
-      ...row,
-      leftPct: Math.max(0, Math.min(100, leftPct)),
-      widthPct: Math.max(0, Math.min(100 - Math.max(0, Math.min(100, leftPct)), widthPct)),
-      slotTicks,
-      slotSegments
-    }
+  return buildScheduleGanttData({
+    rows: [...rawRows, ...backgroundRows],
+    viewFrom: workspace.viewFrom,
+    viewTo: workspace.viewTo,
+    timeZone: result.timezone || selectedDomain.value?.timezone || 'UTC'
   })
-
-  return {
-    rows,
-    rangeStartIso,
-    rangeEndIso
-  }
 })
-
-const ganttNowPct = computed<number | null>(() => {
-  const start = Date.parse(ganttData.value.rangeStartIso)
-  const end = Date.parse(ganttData.value.rangeEndIso)
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null
-
-  const now = ganttNowMs.value
-  if (now < start || now > end) return null
-
-  return ((now - start) / (end - start)) * 100
-})
-
-function ganttBarStyle(row: GanttRow): Record<string, string> {
-  if (row.kind === 'sandbox') {
-    const color = planColor(row.colorIndex)
-    return {
-      left: `${row.leftPct}%`,
-      width: `${row.widthPct}%`,
-      backgroundColor: `${color}33`,
-      borderColor: color
-    }
-  }
-
-  return {
-    left: `${row.leftPct}%`,
-    width: `${row.widthPct}%`,
-    backgroundColor: 'var(--ui-bg-elevated)',
-    borderColor: 'var(--ui-border)'
-  }
-}
-
-function ganttBarTitle(row: GanttRow): string {
-  const start = formatSandboxDateTime(row.dateFrom, displayTimeZone.value)
-  const end = row.dateTo ? formatSandboxDateTime(row.dateTo, displayTimeZone.value) : '—'
-  return `${row.title}: ${start} — ${end}`
-}
-
-function ganttPositionStyle(pct: number): Record<string, string> {
-  return {
-    left: `clamp(1px, ${pct}%, calc(100% - 1px))`
-  }
-}
-
-function ganttTickColor(row: GanttRow): string {
-  return row.kind === 'sandbox' ? planColor(row.colorIndex) : 'var(--ui-border)'
-}
-
-function ganttSegmentStyle(
-  row: GanttRow,
-  segment: { startPct: number, widthPct: number }
-): Record<string, string> {
-  return {
-    left: `${segment.startPct}%`,
-    width: `${Math.max(segment.widthPct, 0)}%`,
-    backgroundColor: ganttTickColor(row)
-  }
-}
-
-function ganttTickText(iso: string): string {
-  return formatSandboxDateTimeWithWeekday(iso, displayTimeZone.value)
-}
-
-function showGanttTickTooltip(tick: { iso: string }, event: MouseEvent): void {
-  if (typeof window === 'undefined') return
-  const halfWidth = Math.min(160, window.innerWidth / 2)
-  const x = Math.min(Math.max(halfWidth, event.clientX), window.innerWidth - halfWidth)
-  const y = Math.max(60, event.clientY - 8)
-  ganttTickTooltip.value = {
-    text: ganttTickText(tick.iso),
-    x,
-    y
-  }
-}
-
-function closeGanttTickTooltip(): void {
-  ganttTickTooltip.value = null
-}
-
-function clearGanttHover(): void {
-  ganttHoverPct.value = null
-  ganttHoverIso.value = ''
-}
-
-function onGanttMouseMove(event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  const track = target?.closest('[data-gantt-track]') as HTMLElement | null
-  if (!track) {
-    clearGanttHover()
-    return
-  }
-
-  const start = Date.parse(ganttData.value.rangeStartIso)
-  const end = Date.parse(ganttData.value.rangeEndIso)
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-    clearGanttHover()
-    return
-  }
-
-  const rect = track.getBoundingClientRect()
-  if (rect.width <= 0) {
-    clearGanttHover()
-    return
-  }
-
-  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  ganttHoverPct.value = ratio * 100
-  ganttHoverIso.value = new Date(start + ratio * (end - start)).toISOString()
-}
-
-function clampGanttZoom(value: number): number {
-  if (!Number.isFinite(value)) return ganttZoom.value
-  return Math.max(GANTT_MIN_ZOOM, Math.min(GANTT_MAX_ZOOM, value))
-}
-
-function onGanttWheel(event: WheelEvent): void {
-  closeGanttTickTooltip()
-  clearGanttHover()
-  if (event.shiftKey) return
-  if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && ganttZoom.value > GANTT_MIN_ZOOM) return
-
-  event.preventDefault()
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
-  const delta = event.deltaY * unit
-  if (delta === 0) return
-
-  const sensitivity = event.ctrlKey ? 0.01 : 0.0015
-  const nextZoom = clampGanttZoom(ganttZoom.value * Math.exp(-delta * sensitivity))
-  if (nextZoom === ganttZoom.value) return
-
-  const scrollEl = ganttScrollRef.value
-  const oldWidth = scrollEl?.scrollWidth ?? 0
-  const oldLeft = scrollEl?.scrollLeft ?? 0
-  const rect = scrollEl?.getBoundingClientRect()
-  const pointerX = rect ? event.clientX - rect.left : 0
-  const ratio = oldWidth > 0 ? (oldLeft + pointerX) / oldWidth : 0
-
-  ganttZoom.value = nextZoom
-  void nextTick(() => {
-    if (!scrollEl) return
-    scrollEl.scrollLeft = Math.max(0, ratio * scrollEl.scrollWidth - pointerX)
-  })
-}
-
-let ganttTouchStartDistance = 0
-let ganttTouchStartZoom = 1
-
-function ganttTouchDistance(touches: TouchList): number {
-  const first = touches[0]
-  const second = touches[1]
-  if (!first || !second) return 0
-  return Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY)
-}
-
-function onGanttTouchStart(event: TouchEvent): void {
-  closeGanttTickTooltip()
-  clearGanttHover()
-  if (event.touches.length !== 2) return
-  ganttTouchStartDistance = ganttTouchDistance(event.touches)
-  ganttTouchStartZoom = ganttZoom.value
-}
-
-function onGanttTouchMove(event: TouchEvent): void {
-  if (event.touches.length !== 2 || ganttTouchStartDistance <= 0) return
-  event.preventDefault()
-  const distance = ganttTouchDistance(event.touches)
-  if (distance <= 0) return
-  ganttZoom.value = clampGanttZoom(ganttTouchStartZoom * (distance / ganttTouchStartDistance))
-}
-
-function onGanttTouchEnd(event: TouchEvent): void {
-  if (event.touches.length < 2) ganttTouchStartDistance = 0
-}
 
 function syncQuery(domainId: number): void {
   if (!import.meta.client) return
@@ -1137,11 +673,6 @@ function selectDomain(domainId: number, options: { initial?: boolean, syncQuery?
   }
 
   schedulePreview(0)
-}
-
-function planColor(colorIndex: number): string {
-  const index = ((colorIndex % PALETTE.length) + PALETTE.length) % PALETTE.length
-  return PALETTE[index] ?? '#2563eb'
 }
 
 function planTitleByKey(key: string): string {
@@ -1378,49 +909,6 @@ const dragHoverKeys = computed<Set<string>>(() => {
   const targetSlots = getTargetSlots(base, payload.lessonNumbers.length)
   return new Set((targetSlots ?? []).map(slot => slot.start))
 })
-
-let slotScrollTimer: ReturnType<typeof setInterval> | null = null
-let slotScrollElement: HTMLElement | null = null
-
-function stopSlotAutoScroll(): void {
-  if (slotScrollTimer) {
-    clearInterval(slotScrollTimer)
-    slotScrollTimer = null
-  }
-  slotScrollElement = null
-}
-
-function onSlotContentEnter(event: MouseEvent): void {
-  const element = event.currentTarget
-  if (!(element instanceof HTMLElement)) return
-
-  const overflow = element.scrollWidth - element.clientWidth
-  if (overflow <= 0) return
-
-  stopSlotAutoScroll()
-  slotScrollElement = element
-
-  if (element.scrollLeft >= overflow - 1) {
-    element.scrollLeft = 0
-  }
-
-  slotScrollTimer = setInterval(() => {
-    const target = slotScrollElement
-    if (!target) return
-
-    const maxScroll = target.scrollWidth - target.clientWidth
-    target.scrollLeft = Math.min(target.scrollLeft + 30, maxScroll)
-    if (target.scrollLeft >= maxScroll) stopSlotAutoScroll()
-  }, 50)
-}
-
-function onSlotContentLeave(event: MouseEvent): void {
-  const element = event.currentTarget
-  stopSlotAutoScroll()
-  if (element instanceof HTMLElement) {
-    element.scrollTo({ left: 0, behavior: 'smooth' })
-  }
-}
 
 function clearDragState(): void {
   dragPayload.value = null
@@ -1877,6 +1365,9 @@ function onDomainClick(domain: LearnDomain): void {
     selectDomain(domain.id)
   }
   selectedPlanKey.value = null
+  selectedRealPlanId.value = null
+  selectedRealPlan.value = null
+  realPlanSeq += 1
   rightPanelKind.value = 'domain'
   rightPanelOpen.value = true
   queryWarning.value = null
@@ -1884,20 +1375,74 @@ function onDomainClick(domain: LearnDomain): void {
 
 function onPlanClick(plan: SandboxPlanDraft): void {
   selectedPlanKey.value = plan.key
+  selectedRealPlanId.value = null
+  selectedRealPlan.value = null
+  realPlanSeq += 1
   rightPanelKind.value = 'plan'
   rightPanelOpen.value = true
 }
 
+async function openRealPlan(planId: number): Promise<void> {
+  const seq = ++realPlanSeq
+  selectedPlanKey.value = null
+  selectedRealPlanId.value = planId
+  selectedRealPlan.value = null
+  realPlanLoading.value = true
+  realPlanError.value = null
+  rightPanelKind.value = 'real-plan'
+  rightPanelOpen.value = true
+
+  try {
+    const response = await api.get<PlaneSchedule>(`/plane-schedules/${planId}`, {
+      silent: true,
+      refresh: true
+    })
+    if (seq !== realPlanSeq) return
+    selectedRealPlan.value = response
+  } catch (error) {
+    if (seq !== realPlanSeq) return
+    realPlanError.value = getApiErrorMessage(error, 'Не удалось загрузить свойства курса')
+  } finally {
+    if (seq === realPlanSeq) realPlanLoading.value = false
+  }
+}
+
 function onEntryClick(entry: SandboxSlotEntry, event: MouseEvent): void {
-  if (entry.kind !== 'sandbox') return
+  event.stopPropagation()
+
+  if (entry.kind === 'background') {
+    void openRealPlan(entry.plane_schedule_id)
+    return
+  }
 
   const plan = workspacePlanByKey.value[entry.plan_key]
   if (!plan) return
 
-  event.stopPropagation()
   selectedPlanKey.value = plan.key
+  selectedRealPlanId.value = null
+  selectedRealPlan.value = null
+  realPlanSeq += 1
   rightPanelKind.value = 'plan'
   rightPanelOpen.value = true
+}
+
+function onRealPlanUpdated(updated: PlaneSchedule): void {
+  selectedRealPlan.value = updated
+  schedulePreview(0)
+}
+
+function onGanttRowSelect(row: ScheduleGanttRow): void {
+  if (row.kind === 'plan') {
+    const key = row.id.startsWith('sandbox:') ? row.id.slice('sandbox:'.length) : ''
+    const plan = workspacePlanByKey.value[key]
+    if (plan) onPlanClick(plan)
+    return
+  }
+
+  if (row.kind === 'background') {
+    const match = /^background:(\d+)$/.exec(row.id)
+    if (match?.[1]) void openRealPlan(Number(match[1]))
+  }
 }
 
 function closeRightPanel(): void {
@@ -2054,6 +1599,7 @@ function isPanelContextTarget(target: Element): boolean {
   if (target.closest('[data-panel-trigger]')) return true
   if (target.closest('[data-domain-row]')) return true
   if (target.closest('[data-plan-row]')) return true
+  if (target.closest('[data-schedule-entry]')) return true
   if (target.closest('[data-panel-resizer]')) return true
   if (target.closest('.cursor-col-resize')) return true
   if (isInsideRightPanel(target)) return true
@@ -2086,11 +1632,6 @@ function onPanelOutsideClick(event: MouseEvent): void {
 
 onMounted(() => {
   mounted = true
-  ganttNowMs.value = Date.now()
-  ganttNowTimer = setInterval(() => {
-    ganttNowMs.value = Date.now()
-  }, 60000)
-  document.addEventListener('click', closeGanttTickTooltip)
   document.addEventListener('pointerdown', onDocumentPointerDown, true)
   document.addEventListener('click', onPanelOutsideClickCapture, true)
   document.addEventListener('click', onPanelOutsideClick)
@@ -2110,15 +1651,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  stopSlotAutoScroll()
-  document.removeEventListener('click', closeGanttTickTooltip)
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onPanelOutsideClickCapture, true)
   document.removeEventListener('click', onPanelOutsideClick)
-  if (ganttNowTimer) {
-    clearInterval(ganttNowTimer)
-    ganttNowTimer = null
-  }
   if (previewTimer) {
     clearTimeout(previewTimer)
     previewTimer = null
@@ -2419,7 +1954,7 @@ onBeforeUnmount(() => {
                       <div class="w-64">
                         <USelect
                           v-model="viewModeModel"
-                          :items="VIEW_PERIOD_OPTIONS"
+                          :items="SCHEDULE_PERIOD_OPTIONS"
                           value-key="value"
                           label-key="label"
                           class="w-full"
@@ -2494,7 +2029,7 @@ onBeforeUnmount(() => {
                       :aria-selected="scheduleView === 'gantt'"
                       @click="scheduleView = 'gantt'"
                     >
-                      Диаграмма Ганта
+                      Линия времени
                     </button>
                     <button
                       type="button"
@@ -2578,257 +2113,94 @@ onBeforeUnmount(() => {
                   За выбранный период нет данных для отображения
                 </div>
 
-                <div
+                <ScheduleCalendar
                   v-else
-                  class="space-y-5"
+                  :calendar-weeks="calendarWeeks"
+                  :uses-full-week-calendar="usesFullWeekCalendar"
+                  :today-date="calendarTodayDate"
+                  :drag-valid-base-keys="dragValidBaseKeys"
+                  :drag-hover-keys="dragHoverKeys"
+                  @slot-dragover="onSlotDragOver"
+                  @slot-dragleave="onSlotDragLeave"
+                  @slot-drop="onSlotDrop"
+                  @conflict-click="openSlotConflict"
                 >
-                  <p
-                    v-if="isPeriodicalDomain"
-                    class="text-xs text-muted"
-                  >
-                    В домене с периодичным расписанием ручной перенос уроков невозможен.
-                  </p>
-                  <p
-                    v-else
-                    class="text-xs text-muted"
-                  >
-                    Перетаскивайте виртуальные уроки на свободные слоты или слоты
-                    других курсов. Слоты с ручными занятиями недоступны для переноса.
-                    При агрегации перенос первого или среднего урока переносит весь
-                    блок, а последнего урока — только этот урок.
-                  </p>
-
-                  <div
-                    v-if="usesFullWeekCalendar"
-                    class="grid sticky top-0 z-10 border-b border-default bg-[var(--ui-bg,#ffffff)]"
-                    :style="{ gridTemplateColumns: '40px repeat(7, minmax(0, 1fr))' }"
-                  >
-                    <div />
-                    <div
-                      v-for="weekday in WEEKDAY_HEADERS"
-                      :key="weekday"
-                      class="px-2 py-1 text-left text-[11px] font-bold"
-                      :class="weekday === 'Сб' || weekday === 'Вс' ? 'text-error' : 'text-muted'"
+                  <template #before>
+                    <p
+                      v-if="isPeriodicalDomain"
+                      class="text-xs text-muted"
                     >
-                      {{ weekday }}
-                    </div>
-                  </div>
-
-                  <div
-                    v-for="calendar in calendarWeeks"
-                    :key="calendar.week.key"
-                  >
-                    <div
-                      v-if="!usesFullWeekCalendar"
-                      class="mb-2 text-xs font-medium text-muted"
+                      В домене с периодичным расписанием ручной перенос уроков невозможен.
+                    </p>
+                    <p
+                      v-else
+                      class="text-xs text-muted"
                     >
-                      {{ calendar.week.label }}
-                    </div>
+                      Перетаскивайте виртуальные уроки на свободные слоты или слоты
+                      других курсов. Слоты с ручными занятиями недоступны для переноса.
+                      При агрегации перенос первого или среднего урока переносит весь
+                      блок, а последнего урока — только этот урок.
+                    </p>
+                  </template>
 
-                    <div>
-                      <div
-                        class="grid border-b border-default"
-                        :style="{ gridTemplateColumns: '40px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))' }"
+                  <template #entries="{ column, block }">
+                    <div
+                      v-for="(entry, entryIndex) in orderedEntries(block.slot.entries)"
+                      :key="entryIndex"
+                      data-schedule-entry
+                      class="flex w-max min-w-full items-center gap-1 whitespace-nowrap rounded-sm px-1 py-0.5 text-xs"
+                      :class="[
+                        entry.kind === 'background' ? 'cursor-pointer text-muted' : 'text-highlighted',
+                        entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain
+                          ? 'cursor-grab active:cursor-grabbing'
+                          : entry.kind === 'sandbox'
+                            ? 'cursor-pointer'
+                            : ''
+                      ]"
+                      :style="entryStyle(entry)"
+                      :title="entryLabel(entry)"
+                      :draggable="entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain"
+                      @click="onEntryClick(entry, $event)"
+                      @dragstart="onEntryDragStart(entry, $event)"
+                      @dragend="clearDragState"
+                    >
+                      <button
+                        type="button"
+                        draggable="false"
+                        class="inline-flex cursor-pointer items-center rounded p-0.5 text-muted transition-colors hover:bg-primary/10 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                        title="Почему этот урок здесь?"
+                        aria-label="Почему этот урок здесь?"
+                        :disabled="previewLoading"
+                        @mousedown.stop
+                        @dragstart.prevent.stop
+                        @click.stop="openSlotExplanation(column.day, block.slot, entry)"
                       >
-                        <div class="border-r border-default px-2 py-2" />
-                        <div
-                          v-for="(day, dayIndex) in calendar.week.days"
-                          :key="day.date"
-                          class="border-default px-2 py-2"
-                          :class="dayIndex === calendar.week.days.length - 1 ? '' : 'border-r'"
-                        >
-                          <div class="flex min-w-0 items-baseline gap-1">
-                            <span
-                              v-if="!usesFullWeekCalendar"
-                              class="shrink-0 text-[10px]"
-                              :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-muted'"
-                            >
-                              {{ sandboxWeekdayLabel(day.date) }}
-                            </span>
-                            <span
-                              class="shrink-0 text-sm font-bold leading-none"
-                              :class="day.holiday || isSandboxWeekend(day.date) ? 'text-error' : 'text-highlighted'"
-                            >
-                              {{ sandboxDateParts(day.date).day }}
-                            </span>
-                            <span class="truncate text-[10px] text-muted">
-                              {{ sandboxDateParts(day.date).rest }}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        v-if="calendar.hasLessons"
-                        class="relative grid grid-rows-1 border-b border-default"
-                        :style="{
-                          gridTemplateColumns: '40px repeat(' + calendar.week.days.length + ', minmax(0, 1fr))',
-                          height: calendar.heightPx + 'px'
-                        }"
-                        @mouseleave="clearCalendarLessonHover"
+                        <UIcon
+                          name="i-lucide-message-square-text"
+                          class="size-3.5"
+                        />
+                      </button>
+                      <span class="font-medium">{{ entryLabel(entry) }}</span>
+                      <span class="opacity-70">· урок {{ entry.lesson_number }}</span>
+                      <button
+                        v-if="entry.kind === 'sandbox' && isEntryManual(entry) && !isPeriodicalDomain"
+                        type="button"
+                        draggable="false"
+                        class="inline-flex cursor-pointer items-center rounded p-0.5 text-error transition-colors hover:bg-error/10"
+                        title="Снять ручную постановку"
+                        aria-label="Снять ручную постановку"
+                        @mousedown.stop
+                        @dragstart.prevent.stop
+                        @click.stop="removeManualSchedule(entry)"
                       >
-                        <div class="relative h-full border-r border-default">
-                          <span class="absolute right-1 top-0 font-mono text-[11px] tabular-nums text-muted">
-                            {{ calendar.startLabel }}
-                          </span>
-                          <span class="absolute bottom-0 right-1 font-mono text-[11px] tabular-nums text-muted">
-                            {{ calendar.endLabel }}
-                          </span>
-                        </div>
-
-                        <div
-                          v-for="(column, dayIndex) in calendar.dayColumns"
-                          :key="column.day.date"
-                          class="relative h-full min-w-0 overflow-hidden border-default"
-                          :class="dayIndex === calendar.dayColumns.length - 1 ? '' : 'border-r'"
-                        >
-                          <div
-                            v-for="block in column.blocks"
-                            :key="block.slot.start + column.day.date"
-                            class="absolute left-1 right-1 transition-shadow"
-                            :class="[
-                              block.hasEntries
-                                ? 'overflow-y-auto overflow-x-hidden rounded-md border p-1'
-                                : 'max-h-4 rounded-md border border-dashed border-default/70',
-                              block.hasEntries
-                                ? (block.slot.conflict ? 'border-warning/60 bg-warning/5' : 'border-default/50 bg-elevated/20')
-                                : 'bg-transparent',
-                              !isPeriodicalDomain && dragPayload && dragValidBaseKeys.has(block.slot.start) ? 'ring-1 ring-primary/40' : '',
-                              !isPeriodicalDomain && dragHoverKeys.has(block.slot.start) ? 'ring-2 ring-primary bg-primary/10' : ''
-                            ]"
-                            :style="{ top: block.topPct + '%', height: block.heightPct + '%' }"
-                            @mouseenter="block.hasEntries && onCalendarLessonEnter(calendar, column, block)"
-                            @mouseleave="clearCalendarLessonHover"
-                            @dragover="onSlotDragOver(block.slot, $event)"
-                            @dragleave="onSlotDragLeave"
-                            @drop="onSlotDrop(block.slot, $event)"
-                          >
-                            <template v-if="block.hasEntries">
-                              <div class="flex min-w-0 items-start gap-1">
-                                <div
-                                  data-slot-scroll
-                                  class="min-w-0 flex-1 space-y-1 overflow-x-auto"
-                                  @mouseenter="onSlotContentEnter"
-                                  @mouseleave="onSlotContentLeave"
-                                >
-                                  <div
-                                    v-for="(entry, entryIndex) in orderedEntries(block.slot.entries)"
-                                    :key="entryIndex"
-                                    class="flex w-max min-w-full items-center gap-1 whitespace-nowrap rounded-sm px-1 py-0.5 text-xs"
-                                    :class="[
-                                      entry.kind === 'background' ? 'text-muted' : 'text-highlighted',
-                                      entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain
-                                        ? 'cursor-grab active:cursor-grabbing'
-                                        : entry.kind === 'sandbox'
-                                          ? 'cursor-pointer'
-                                          : ''
-                                    ]"
-                                    :style="entryStyle(entry)"
-                                    :title="entryLabel(entry)"
-                                    :draggable="entry.kind === 'sandbox' && !previewLoading && !isPeriodicalDomain"
-                                    @click="onEntryClick(entry, $event)"
-                                    @dragstart="onEntryDragStart(entry, $event)"
-                                    @dragend="clearDragState"
-                                  >
-                                    <button
-                                      type="button"
-                                      draggable="false"
-                                      class="inline-flex cursor-pointer items-center rounded p-0.5 text-muted transition-colors hover:bg-primary/10 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50"
-                                      title="Почему этот урок здесь?"
-                                      aria-label="Почему этот урок здесь?"
-                                      :disabled="previewLoading"
-                                      @mousedown.stop
-                                      @dragstart.prevent.stop
-                                      @click.stop="openSlotExplanation(column.day, block.slot, entry)"
-                                    >
-                                      <UIcon
-                                        name="i-lucide-message-square-text"
-                                        class="size-3.5"
-                                      />
-                                    </button>
-                                    <span class="font-medium">{{ entryLabel(entry) }}</span>
-                                    <span class="opacity-70">· урок {{ entry.lesson_number }}</span>
-                                    <button
-                                      v-if="entry.kind === 'sandbox' && isEntryManual(entry) && !isPeriodicalDomain"
-                                      type="button"
-                                      draggable="false"
-                                      class="inline-flex cursor-pointer items-center rounded p-0.5 text-error transition-colors hover:bg-error/10"
-                                      title="Снять ручную постановку"
-                                      aria-label="Снять ручную постановку"
-                                      @mousedown.stop
-                                      @dragstart.prevent.stop
-                                      @click.stop="removeManualSchedule(entry)"
-                                    >
-                                      <UIcon
-                                        name="i-lucide-pin"
-                                        class="size-3"
-                                      />
-                                    </button>
-                                  </div>
-                                </div>
-                                <button
-                                  v-if="block.slot.conflict"
-                                  type="button"
-                                  class="shrink-0 inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
-                                  title="Конфликт в слоте"
-                                  aria-label="Конфликт в слоте"
-                                  @click.stop="openSlotConflict(column.day.date, block.slot)"
-                                >
-                                  <UIcon
-                                    name="i-lucide-triangle-alert"
-                                    class="size-3.5"
-                                  />
-                                </button>
-                              </div>
-                            </template>
-                          </div>
-
-                          <div
-                            v-if="column.day.holiday"
-                            class="pointer-events-none absolute inset-1 z-10 flex items-center justify-center rounded-md border border-error/30 bg-[var(--ui-bg,#ffffff)] px-2 text-center text-xs font-medium text-error"
-                          >
-                            {{ column.day.holiday_title || 'Праздник' }}
-                          </div>
-                        </div>
-
-                        <template v-if="hoveredCalendarLesson?.weekKey === calendar.week.key">
-                          <div
-                            class="pointer-events-none absolute inset-x-0 z-20"
-                            :style="{ top: hoveredCalendarLesson.topPct + '%' }"
-                          >
-                            <div class="h-px w-full bg-primary/60" />
-                          </div>
-                          <div
-                            class="pointer-events-none absolute left-0 z-30 min-w-[72px] whitespace-nowrap rounded-md border border-default bg-default px-1.5 py-0.5 text-right shadow-sm"
-                            :class="hoveredCalendarLesson.topPct > 50 ? '-translate-y-full' : ''"
-                            :style="{ top: hoveredCalendarLesson.topPct + '%' }"
-                          >
-                            <div class="font-mono text-[11px] font-medium leading-none text-primary">
-                              {{ hoveredCalendarLesson.startLabel }}
-                            </div>
-                            <div class="mt-0.5 text-[10px] leading-none text-muted">
-                              {{ hoveredCalendarLesson.breakMinutes !== null && hoveredCalendarLesson.breakMinutes > 0
-                                ? 'перерыв ' + hoveredCalendarLesson.breakMinutes + ' мин'
-                                : 'без перерыва' }}
-                            </div>
-                          </div>
-                        </template>
-                      </div>
+                        <UIcon
+                          name="i-lucide-pin"
+                          class="size-3"
+                        />
+                      </button>
                     </div>
-
-                    <div
-                      v-if="!calendar.hasLessons"
-                      class="border-b border-default px-2 py-1.5 text-center text-xs text-muted"
-                    >
-                      <template v-if="calendar.week.days.some(day => day.holiday)">
-                        {{ calendar.week.days.filter(day => day.holiday).map(day => day.holiday_title || 'Праздник').join(' · ') }}
-                      </template>
-                      <template v-else>
-                        Нет уроков
-                      </template>
-                    </div>
-                  </div>
-                </div>
+                  </template>
+                </ScheduleCalendar>
               </div>
 
               <div
@@ -2842,151 +2214,14 @@ onBeforeUnmount(() => {
                   Нет данных для диаграммы
                 </div>
 
-                <div
+                <ScheduleGantt
                   v-else
-                  class="space-y-3"
-                  style="touch-action: pan-x pan-y"
-                  @wheel="onGanttWheel"
-                  @mousemove="onGanttMouseMove"
-                  @mouseleave="clearGanttHover"
-                  @touchstart="onGanttTouchStart"
-                  @touchmove="onGanttTouchMove"
-                  @touchend="onGanttTouchEnd"
-                  @touchcancel="onGanttTouchEnd"
-                >
-                  <div
-                    v-if="ganttData.rangeStartIso"
-                    class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted"
-                  >
-                    <span>{{ formatSandboxLocalDate(workspace.viewFrom) }}</span>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="font-medium text-highlighted">Диаграмма Ганта</span>
-                      <UBadge
-                        v-if="ganttHoverIso"
-                        color="primary"
-                        variant="subtle"
-                      >
-                        {{ formatSandboxDateTimeWithWeekday(ganttHoverIso, displayTimeZone) }}
-                      </UBadge>
-                      <UBadge
-                        color="neutral"
-                        variant="subtle"
-                      >
-                        {{ ganttZoomLabel }}
-                      </UBadge>
-                      <UButton
-                        v-if="ganttZoom > 1"
-                        size="xs"
-                        color="neutral"
-                        variant="link"
-                        class="px-0"
-                        label="Сбросить масштаб"
-                        @click="ganttZoom = 1"
-                      />
-                    </div>
-                    <span>{{ formatSandboxLocalDate(workspace.viewTo) }}</span>
-                  </div>
-
-                  <p
-                    v-if="ganttData.rangeStartIso"
-                    class="text-[11px] text-muted"
-                  >
-                    Колесо мыши / пинч — масштаб. Shift+колесо, горизонтальный жест или скроллбар — прокрутка.
-                  </p>
-
-                  <div
-                    ref="ganttScrollRef"
-                    class="overflow-x-auto pb-1"
-                  >
-                    <div
-                      class="space-y-2"
-                      :style="ganttTrackStyle"
-                    >
-                      <div
-                        v-for="row in ganttData.rows"
-                        :key="row.id"
-                        class="flex items-center gap-3"
-                      >
-                        <div class="sticky left-0 z-20 w-36 min-w-0 shrink-0 bg-default pr-2 sm:w-56">
-                          <div class="flex items-center gap-1.5">
-                            <span
-                              v-if="row.kind === 'sandbox'"
-                              class="size-2.5 shrink-0 rounded-full"
-                              :style="{ backgroundColor: planColor(row.colorIndex) }"
-                              aria-hidden="true"
-                            />
-                            <span
-                              v-else
-                              class="size-2.5 shrink-0 rounded-sm bg-elevated ring ring-default"
-                              aria-hidden="true"
-                            />
-                            <span class="truncate text-xs font-medium text-highlighted">
-                              {{ row.title }}
-                            </span>
-                          </div>
-                          <div class="mt-0.5 truncate text-[11px] text-muted">
-                            {{ row.startMs !== null ? formatSandboxDateTime(row.dateFrom, displayTimeZone) : '—' }}
-                            <template v-if="row.dateTo">
-                              — {{ formatSandboxDateTime(row.dateTo, displayTimeZone) }}
-                            </template>
-                          </div>
-                          <p
-                            v-if="row.status === 'error'"
-                            class="truncate text-[11px] text-error"
-                          >
-                            {{ row.errorMessage ?? 'План не удалось разместить' }}
-                          </p>
-                        </div>
-
-                        <div
-                          data-gantt-track
-                          class="relative isolate h-8 min-w-0 flex-1 overflow-hidden rounded-md bg-elevated/50"
-                        >
-                          <div
-                            v-if="row.startMs !== null && row.endMs !== null && row.widthPct > 0"
-                            class="absolute inset-y-1 rounded-md border"
-                            :style="ganttBarStyle(row)"
-                            :title="ganttBarTitle(row)"
-                          />
-                          <span
-                            v-for="(segment, segmentIndex) in row.slotSegments"
-                            :key="segmentIndex"
-                            class="pointer-events-none absolute bottom-1 z-[5] h-1.5 min-w-0.5 rounded-full opacity-80"
-                            :style="ganttSegmentStyle(row, segment)"
-                            aria-hidden="true"
-                          />
-                          <button
-                            v-for="(tick, tickIndex) in row.slotTicks"
-                            :key="tickIndex"
-                            type="button"
-                            class="absolute inset-y-0 z-10 flex w-3 -translate-x-1/2 cursor-pointer items-center justify-center border-0 bg-transparent p-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                            :style="ganttPositionStyle(tick.pct)"
-                            :aria-label="ganttTickText(tick.iso)"
-                            @click.stop="showGanttTickTooltip(tick, $event)"
-                          >
-                            <span
-                              class="block h-full w-0.5 rounded-full"
-                              :style="{ backgroundColor: ganttTickColor(row) }"
-                              aria-hidden="true"
-                            />
-                          </button>
-                          <span
-                            v-if="ganttHoverPct !== null"
-                            class="pointer-events-none absolute inset-y-0 z-20 w-px -translate-x-1/2 bg-primary/60"
-                            :style="ganttPositionStyle(ganttHoverPct)"
-                            aria-hidden="true"
-                          />
-                          <span
-                            v-if="ganttNowPct !== null"
-                            class="pointer-events-none absolute inset-y-0 z-30 w-0.5 -translate-x-1/2 bg-error"
-                            :style="ganttPositionStyle(ganttNowPct)"
-                            aria-hidden="true"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                  :data="ganttData"
+                  :view-from="workspace.viewFrom"
+                  :view-to="workspace.viewTo"
+                  :time-zone="displayTimeZone"
+                  @select="onGanttRowSelect"
+                />
               </div>
 
               <div
@@ -3051,9 +2286,34 @@ onBeforeUnmount(() => {
         :plan="selectedPlan"
         :remaining-lessons="remainingLessonsForPanel"
         :next-color-index="workspace.colorCursor"
+        :disabled="!canEditSelectedDomain"
         @saved="onPlanSaved"
         @close="closeRightPanel"
       />
+      <PlanSchedulePanel
+        v-else-if="rightPanelKind === 'real-plan' && selectedDomain && selectedRealPlan"
+        :key="selectedRealPlan.id"
+        :domain="selectedDomain"
+        :plan="selectedRealPlan"
+        @updated="onRealPlanUpdated"
+      />
+      <div
+        v-else-if="rightPanelKind === 'real-plan' && selectedDomain"
+        class="p-4 text-sm text-muted"
+      >
+        <p v-if="realPlanLoading">
+          Загрузка свойств…
+        </p>
+        <p
+          v-else-if="realPlanError"
+          class="text-error"
+        >
+          {{ realPlanError }}
+        </p>
+        <p v-else>
+          Курс не найден
+        </p>
+      </div>
     </template>
   </ConstructPanels>
 
@@ -3281,34 +2541,10 @@ onBeforeUnmount(() => {
       </div>
     </template>
   </UModal>
-
-  <Teleport to="body">
-    <div
-      v-if="ganttTickTooltip"
-      class="pointer-events-none fixed z-[80] max-w-xs -translate-x-1/2 -translate-y-full rounded-md border border-default bg-default px-2 py-1 text-center text-xs text-highlighted shadow-lg"
-      role="tooltip"
-      :style="{
-        left: ganttTickTooltip.x + 'px',
-        top: ganttTickTooltip.y + 'px'
-      }"
-    >
-      {{ ganttTickTooltip.text }}
-    </div>
-  </Teleport>
 </template>
 
 <style scoped>
 [data-domains-panels] :deep(main > header > div:last-child) {
   grid-column: 3;
-}
-
-[data-slot-scroll] {
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-[data-slot-scroll]::-webkit-scrollbar {
-  display: none;
 }
 </style>

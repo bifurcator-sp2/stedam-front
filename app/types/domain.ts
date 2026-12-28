@@ -245,6 +245,13 @@ export interface LearnDomain {
   updated_at: string
 }
 
+/** Ответ GET /learn-domains/my — все домены текущего пользователя. */
+export interface MyDomainsResponse {
+  personal: LearnDomain
+  teacher: LearnDomain | null
+  enrolled: LearnDomain[]
+}
+
 export interface PlaneSchedule {
   id: number
   user_id: number

@@ -81,6 +81,7 @@ const navItemsByRoles: Record<string, NavEntry[]> = {
 
   student: [
     { label: 'Работы', icon: 'i-lucide-notebook-pen', to: '/learn/select-lesson' },
+    { label: 'Учебная нагрузка', icon: 'i-lucide-graduation-cap', to: '/domains' },
     { label: 'Курсы', icon: 'i-lucide-graduation-cap', to: '/courses' },
     { label: '?Дневник', icon: 'i-lucide-calendar-days', to: '/student-sheduler' },
     { label: '?Успехи', icon: 'i-lucide-trophy', to: '/student-grades' },

@@ -152,12 +152,23 @@
       "birth_year": "Year of birth",
       "gender": "Gender",
       "country": "Country",
+      "city": "City",
       "direction": "Interface direction"
     },
     "placeholders": {
       "gender": "Select gender",
       "country": "Select country",
+      "city": "Select a city",
+      "city_country": "Select a country first",
       "search": "Search..."
+    },
+    "city": {
+      "search": "Search for a city...",
+      "search_country": "Select a country first",
+      "min_length": "Enter at least 2 characters",
+      "searching": "Searching cities...",
+      "not_found": "No cities found",
+      "search_error": "Could not load cities. Please try again later."
     },
     "gender": {
       "male": "Male",

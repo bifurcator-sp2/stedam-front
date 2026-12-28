@@ -1,5 +1,35 @@
 // app/composables/useUserDataApi.ts
 
+export type CityStatus = 'verified' | 'unverified' | 'manual'
+
+/** Единая схема города из docs/city-resolution-api-spec.md §2.2. */
+export interface City {
+  name: string
+  region?: string | null
+  country_code?: string | null
+  source: string
+  source_id?: string | null
+  source_id_type?: string | null
+  lat?: number | null
+  lon?: number | null
+  status?: CityStatus | null
+  raw?: string | null
+  resolved_at?: string | null
+}
+
+export interface CitySearchMeta {
+  country_code: string
+  provider: string
+  query: string
+  limit: number
+  count: number
+}
+
+export interface CitySearchResponse {
+  data: City[]
+  meta: CitySearchMeta
+}
+
 export interface UserData {
   id: number
   user_id: number
@@ -11,6 +41,7 @@ export interface UserData {
   age: number | null
   gender: 'male' | 'female' | null
   country_id: number | null
+  city: City | null
   direction?: 'ltr' | 'rtl'
   country: {
     id: number
@@ -41,6 +72,7 @@ export interface UserDataPayload {
   birth_year?: number | null
   gender?: 'male' | 'female' | null
   country_id?: number | null
+  city?: City | null
   direction?: 'ltr' | 'rtl'
   settings?: {
     ink?: Record<string, any>
@@ -52,6 +84,8 @@ export interface Country {
   id: number
   iso2: string
   iso3: string | null
+  city_provider?: string | null
+  is_active?: boolean
   name: string
 }
 
@@ -100,5 +134,18 @@ export const useUserDataApi = () => {
     })
   }
 
-  return { show, save, destroy, countries }
+  /**
+   * Поиск городов по стране (docs/city-resolution-api-spec.md §5.2).
+   * Провайдер выбирает бэкенд — фронт передаёт только ISO2 страны и строку.
+   */
+  async function searchCities(country: string, query: string, limit = 10): Promise<CitySearchResponse> {
+    return await $fetch<CitySearchResponse>('/cities/search', {
+      baseURL,
+      params: { country, q: query, limit },
+      headers: { Accept: 'application/json' },
+      credentials: 'include',
+    })
+  }
+
+  return { show, save, destroy, countries, searchCities }
 }

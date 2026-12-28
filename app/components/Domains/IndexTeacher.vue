@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import type { DropdownMenuItem } from '@nuxt/ui'
 import type {
   LearnDomain,
+  MyDomainsResponse,
   PlaneSchedule,
   ScheduleMatrix,
   ScheduleMatrixDay,
@@ -8,18 +10,37 @@ import type {
   ScheduleMatrixEntry,
   ScheduleMatrixSlot
 } from '~/types/domain'
+import type { SandboxViewPeriod } from '~/types/sandbox'
 import ConstructPanels from '~/components/Constructor/ConstructPanels.vue'
+import LessonDetailPanel from '~/components/Education/LessonDetailPanel.vue'
+import PlanSchedulePanel from '~/components/Domains/PlanSchedulePanel.vue'
+import ScheduleCalendar from '~/components/Domains/ScheduleCalendar.vue'
+import ScheduleGantt from '~/components/Domains/ScheduleGantt.vue'
 import SettingsPanel from '~/components/Domains/SettingsPanel.vue'
+import type {
+  ScheduleGanttData,
+  ScheduleGanttRow,
+  ScheduleGanttRowInput,
+  ScheduleViewWeek
+} from '~/utils/scheduleViews'
+import {
+  buildScheduleCalendarWeeks,
+  buildScheduleGanttData,
+  buildScheduleViewWeeks,
+  schedulePlanColor,
+  SCHEDULE_PERIOD_OPTIONS
+} from '~/utils/scheduleViews'
 
 const api = useApi()
+const toast = useToast()
 const { user, hasRole } = useAuth()
+const { getActiveRole } = useActiveRole()
 const route = useRoute()
 const router = useRouter()
 
-const personalDomain = ref<LearnDomain | null>(null)
-const teacherDomain = ref<LearnDomain | null>(null)
-const personalError = ref<string | null>(null)
-const teacherError = ref<string | null>(null)
+/** Домены левой панели из GET /learn-domains/my. */
+const domains = ref<LearnDomain[]>([])
+const domainsError = ref<string | null>(null)
 const loading = ref(true)
 const queryWarning = ref<string | null>(null)
 
@@ -27,7 +48,10 @@ const queryWarning = ref<string | null>(null)
 const selectedDomainId = ref<number | null>(null)
 /** План (курс) выбранного домена, чьё расписание показано в средней панели. */
 const selectedPlanId = ref<number | null>(null)
+/** Урок, чьё превью открыто в правой панели (сторона ученика). */
+const selectedLessonId = ref<number | null>(null)
 const settingsOpen = ref(false)
+const rightPanelKind = ref<'domain' | 'plan' | 'lesson' | null>('domain')
 
 const domainPlans = ref<PlaneSchedule[]>([])
 const plansLoading = ref(false)
@@ -36,17 +60,14 @@ const plansError = ref<string | null>(null)
 const scheduleDomain = ref<ScheduleMatrixDomain | null>(null)
 const scheduleLoading = ref(false)
 const scheduleError = ref<string | null>(null)
-const scheduleWeekStart = ref('')
-const hoveredCalendarRowKey = ref<string | null>(null)
+const scheduleViewFrom = ref('')
+const scheduleViewTo = ref('')
+const scheduleViewMode = ref<SandboxViewPeriod>('today-week-end')
+const scheduleView = ref<'grid' | 'gantt'>('grid')
 
-interface ScheduleCalendarCell {
-  day: ScheduleMatrixDay
-  slot: ScheduleMatrixSlot | null
-}
-
-interface ScheduleCalendarRow {
-  start: string
-  cells: ScheduleCalendarCell[]
+interface ScheduleMatrixViewDay extends ScheduleMatrixDay {
+  holiday?: boolean
+  holiday_title?: string | null
 }
 
 const courseTitles = reactive<Record<number, string>>({})
@@ -54,6 +75,10 @@ const pendingCourseTitles = new Set<number>()
 
 const addPlanOpen = ref(false)
 const addPlanDomain = ref<LearnDomain | null>(null)
+
+const planDeleteOpen = ref(false)
+const planDeleteTarget = ref<PlaneSchedule | null>(null)
+const planDeleting = ref(false)
 
 const slotConflictOpen = ref(false)
 const slotConflictContext = ref<{
@@ -82,25 +107,73 @@ let scheduleSeq = 0
 
 const WEEK_DAYS = 7
 
-/** Личный домен ученика всегда первый, публичный (групповой) домен учителя — второй. */
-const domains = computed<LearnDomain[]>(() => {
+/**
+ * Порядок левой панели: личный домен, собственный учительский,
+ * затем домены активных записей в порядке ответа. Дубликаты убираем:
+ * по контракту домен может одновременно быть в personal/teacher и enrolled.
+ */
+function buildDomains(response: MyDomainsResponse): LearnDomain[] {
   const list: LearnDomain[] = []
-  if (personalDomain.value) list.push(personalDomain.value)
-  if (teacherDomain.value) list.push(teacherDomain.value)
-  return list
-})
+  const seen = new Set<number>()
 
-const rowErrors = computed(() => {
-  return [personalError.value, teacherError.value]
-    .filter((message): message is string => Boolean(message))
-})
+  const push = (domain: LearnDomain | null) => {
+    if (!domain || seen.has(domain.id)) return
+    seen.add(domain.id)
+    list.push(domain)
+  }
+
+  push(response.personal)
+  push(response.teacher)
+  for (const domain of response.enrolled) push(domain)
+
+  return list
+}
 
 const selectedDomain = computed<LearnDomain | null>(() => {
   if (selectedDomainId.value === null) return null
   return domains.value.find(domain => domain.id === selectedDomainId.value) ?? null
 })
 
-const settingsPanelVisible = computed(() => settingsOpen.value && selectedDomain.value !== null)
+/**
+ * Правая панель со свойствами домена/курса доступна только владельцу домена.
+ * Публичный домен не-владелец смотрит только как расписание.
+ */
+const canViewSelectedDomainProperties = computed(() => {
+  const domain = selectedDomain.value
+  const userId = user.value?.id
+  if (!domain || userId == null) return false
+  if (domain.type !== 'personal' && domain.type !== 'group.teacher') return false
+  return domain.user_id === userId
+})
+
+/** Ученик смотрит расписание со своей стороны. */
+const isStudentSide = computed(() => {
+  const activeRole = getActiveRole()
+  if (activeRole) return activeRole === 'student'
+  return hasRole('student') && !hasRole('teacher')
+})
+
+/**
+ * Клик по уроку в расписании открывает превью, а не свойства курса,
+ * когда расписание смотрит ученик. Также превью открывается, если свойства
+ * домена/курса недоступны (не-владелец публичного домена).
+ */
+const opensLessonPreview = computed(() => (
+  isStudentSide.value || !canViewSelectedDomainProperties.value
+))
+
+const rightPanelVisible = computed(() => {
+  if (!settingsOpen.value || selectedDomain.value === null) return false
+  if (rightPanelKind.value === 'lesson') return selectedLessonId.value !== null
+  if (rightPanelKind.value !== 'domain' && rightPanelKind.value !== 'plan') return false
+  return canViewSelectedDomainProperties.value
+})
+
+const rightPanelTitle = computed(() => {
+  if (rightPanelKind.value === 'lesson') return 'Просмотр урока'
+  if (!canViewSelectedDomainProperties.value) return ''
+  return rightPanelKind.value === 'plan' ? 'Свойства расписания курса' : 'Настройки домена'
+})
 
 const selectedPlan = computed<PlaneSchedule | null>(() => {
   if (selectedPlanId.value === null) return null
@@ -118,85 +191,165 @@ const mainTitle = computed(() => {
   return selectedDomain.value?.title ?? 'Расписание'
 })
 
-const todayLocal = computed(() => {
-  if (!selectedDomain.value) return ''
-  return todayInTimeZone(selectedDomain.value.timezone)
+const scheduleRangeLabel = computed(() => {
+  if (!scheduleViewFrom.value || !scheduleViewTo.value) return ''
+  return formatSandboxLocalDate(scheduleViewFrom.value) + ' — ' + formatSandboxLocalDate(scheduleViewTo.value)
 })
 
-const scheduleWeekLabel = computed(() => {
-  if (!scheduleWeekStart.value) return ''
-  const end = addDaysToSandboxLocalDate(scheduleWeekStart.value, WEEK_DAYS - 1)
-  return formatSandboxLocalDate(scheduleWeekStart.value) + ' — ' + formatSandboxLocalDate(end)
+const scheduleViewModeLabel = computed(() => (
+  SCHEDULE_PERIOD_OPTIONS.find(option => option.value === scheduleViewMode.value)?.label ?? 'Период'
+))
+
+const scheduleUsesFullWeekCalendar = computed(() => (
+  scheduleViewMode.value === 'today-week-end'
+  || scheduleViewMode.value === 'current-month'
+  || scheduleViewMode.value === 'custom'
+))
+
+const scheduleTodayDate = computed(() => (
+  selectedDomain.value ? todayInTimeZone(selectedDomain.value.timezone) : ''
+))
+
+const scheduleShiftLabels = computed(() => {
+  switch (scheduleViewMode.value) {
+    case 'today-tomorrow':
+      return { prev: 'Предыдущий день', next: 'Следующий день' }
+    case 'current-month':
+      return { prev: 'Предыдущий месяц', next: 'Следующий месяц' }
+    case 'custom':
+      return { prev: 'Предыдущий период', next: 'Следующий период' }
+    default:
+      return { prev: 'Предыдущая неделя', next: 'Следующая неделя' }
+  }
 })
 
-const scheduleDays = computed<ScheduleMatrixDay[]>(() => {
-  const days = scheduleDomain.value?.days ?? []
-  const planId = selectedPlanId.value
-  if (planId === null) return days
+const scheduleRangeModel = computed<{ from: string, to: string }>({
+  get: () => ({ from: scheduleViewFrom.value, to: scheduleViewTo.value }),
+  set: (range) => {
+    if (!range.from || !range.to) return
+    scheduleViewFrom.value = range.from
+    scheduleViewTo.value = range.to
+    scheduleViewMode.value = 'custom'
+    void loadSchedule()
+  }
+})
 
-  return days.map(day => ({
-    date: day.date,
-    slots: day.slots
-      .map(slot => ({
-        ...slot,
-        entries: slot.entries.filter(entry => entry.plane_schedule_id === planId)
-      }))
-      .filter(slot => slot.entries.length > 0)
+const schedulePeriodItems = computed<DropdownMenuItem[][]>(() => [
+  SCHEDULE_PERIOD_OPTIONS.map(option => ({
+    label: option.label,
+    icon: option.value === scheduleViewMode.value ? 'i-lucide-check' : undefined,
+    onSelect: () => applySchedulePeriod(option.value)
   }))
-})
+])
 
 const isPeriodicalDomain = computed(() => {
   return selectedDomain.value?.rules?.periodical?.enabled === true
 })
 
-const scheduleCalendarDays = computed<ScheduleMatrixDay[]>(() => {
-  if (!scheduleWeekStart.value) return []
+function holidayForDate(date: string): { holiday: boolean, holiday_title: string | null } {
+  const holidays = selectedDomain.value?.rules?.holidays ?? []
+  const shortDate = date.slice(5)
+  return {
+    holiday: holidays.some(item => item === date || item === shortDate),
+    holiday_title: null
+  }
+}
 
-  const byDate = new Map(
-    (scheduleDomain.value?.days ?? []).map(day => [day.date, day] as const)
-  )
+const scheduleViewWeeks = computed<ScheduleViewWeek<ScheduleMatrixViewDay>[]>(() => {
+  if (!scheduleViewFrom.value) return []
+
   const planId = selectedPlanId.value
+  const days: ScheduleMatrixViewDay[] = (scheduleDomain.value?.days ?? []).map(day => ({
+    date: day.date,
+    slots: planId === null
+      ? day.slots
+      : day.slots.map(slot => ({
+          ...slot,
+          entries: slot.entries.filter(entry => entry.plane_schedule_id === planId)
+        })),
+    ...holidayForDate(day.date)
+  }))
 
-  return Array.from({ length: WEEK_DAYS }, (_, index) => {
-    const date = addDaysToSandboxLocalDate(scheduleWeekStart.value, index)
-    const day = byDate.get(date)
-    if (!day) return { date, slots: [] }
-
-    if (planId === null) return day
-
-    return {
-      date: day.date,
-      slots: day.slots.map(slot => ({
-        ...slot,
-        entries: slot.entries.filter(entry => entry.plane_schedule_id === planId)
-      }))
-    }
+  return buildScheduleViewWeeks({
+    days,
+    viewFrom: scheduleViewFrom.value,
+    viewMode: scheduleViewMode.value,
+    createPlaceholderDay: date => ({
+      date,
+      slots: [],
+      ...holidayForDate(date)
+    })
   })
 })
 
-const scheduleCalendarRows = computed<ScheduleCalendarRow[]>(() => {
-  const days = scheduleCalendarDays.value
-  const times = new Set<string>()
+const scheduleCalendarWeeks = computed(() => (
+  buildScheduleCalendarWeeks(scheduleViewWeeks.value, isPeriodicalDomain.value)
+))
 
-  for (const day of days) {
+const scheduleGanttData = computed<ScheduleGanttData>(() => {
+  const domain = selectedDomain.value
+  const start = scheduleViewFrom.value
+  const end = scheduleViewTo.value
+  if (!domain || !start || !end) {
+    return { rows: [], rangeStartIso: '', rangeEndIso: '' }
+  }
+
+  const planId = selectedPlanId.value
+  const visiblePlans = domainPlans.value.filter(plan => planId === null || plan.id === planId)
+  const visiblePlanIds = new Set(visiblePlans.map(plan => plan.id))
+  const slotRangesByPlan = new Map<number, Map<number, number>>()
+
+  for (const day of scheduleDomain.value?.days ?? []) {
     for (const slot of day.slots) {
-      if (slot.start_local) times.add(slot.start_local)
+      const startMs = Date.parse(slot.start)
+      if (!Number.isFinite(startMs)) continue
+      const parsedEndMs = Date.parse(slot.end)
+      const endMs = Number.isFinite(parsedEndMs) && parsedEndMs > startMs
+        ? parsedEndMs
+        : startMs + 3600000
+
+      for (const entry of slot.entries) {
+        if (!visiblePlanIds.has(entry.plane_schedule_id)) continue
+        let ranges = slotRangesByPlan.get(entry.plane_schedule_id)
+        if (!ranges) {
+          ranges = new Map<number, number>()
+          slotRangesByPlan.set(entry.plane_schedule_id, ranges)
+        }
+        ranges.set(startMs, endMs)
+      }
     }
   }
 
-  return Array.from(times)
-    .sort((a, b) => a.localeCompare(b))
-    .map(start => ({
-      start,
-      cells: days.map(day => ({
-        day,
-        slot: day.slots.find(slot => slot.start_local === start) ?? null
-      }))
-    }))
-})
+  const rows: ScheduleGanttRowInput[] = visiblePlans.map((plan) => {
+    const startMs = Date.parse(plan.date_from)
+    const endMs = plan.date_to ? Date.parse(plan.date_to) : Number.NaN
+    const ranges = slotRangesByPlan.get(plan.id)
 
-const hasScheduleEntries = computed(() => {
-  return scheduleDays.value.some(day => day.slots.some(slot => slot.entries.length > 0))
+    return {
+      id: `plan:${plan.id}`,
+      kind: 'plan',
+      title: courseTitle(plan.object_id),
+      colorIndex: plan.id,
+      dateFrom: plan.date_from,
+      dateTo: plan.date_to || null,
+      startMs: Number.isFinite(startMs) ? startMs : null,
+      endMs: Number.isFinite(endMs) ? endMs : null,
+      status: 'ok',
+      errorMessage: null,
+      slotRanges: ranges
+        ? Array.from(ranges.entries())
+            .sort(([a], [b]) => a - b)
+            .map(([rangeStart, rangeEnd]) => ({ startMs: rangeStart, endMs: rangeEnd }))
+        : []
+    }
+  })
+
+  return buildScheduleGanttData({
+    rows,
+    viewFrom: start,
+    viewTo: end,
+    timeZone: domain.timezone || 'UTC'
+  })
 })
 
 function courseTitle(courseId: number): string {
@@ -208,49 +361,51 @@ function entryTitle(entry: ScheduleMatrixEntry): string {
   return courseTitle(plan?.object_id ?? entry.object_id)
 }
 
-let slotScrollTimer: ReturnType<typeof setInterval> | null = null
-let slotScrollElement: HTMLElement | null = null
+function entryColor(entry: ScheduleMatrixEntry): string {
+  return schedulePlanColor(entry.plane_schedule_id)
+}
 
-function stopSlotAutoScroll(): void {
-  if (slotScrollTimer) {
-    clearInterval(slotScrollTimer)
-    slotScrollTimer = null
+function openPlanFromEntry(planId: number): void {
+  const plan = plansById.value.get(planId)
+  if (!plan) return
+  selectPlan(plan)
+}
+
+function openLessonPreview(entry: ScheduleMatrixEntry): void {
+  if (!Number.isInteger(entry.lesson_id) || entry.lesson_id <= 0) return
+  selectedPlanId.value = entry.plane_schedule_id
+  selectedLessonId.value = entry.lesson_id
+  rightPanelKind.value = 'lesson'
+  settingsOpen.value = true
+  queryWarning.value = null
+}
+
+/** Клик по уроку расписания: ученику — превью, владельцу — свойства курса. */
+function openScheduleEntry(entry: ScheduleMatrixEntry): void {
+  if (opensLessonPreview.value) {
+    openLessonPreview(entry)
+    return
   }
-  slotScrollElement = null
+  openPlanFromEntry(entry.plane_schedule_id)
 }
 
-function onSlotContentEnter(event: MouseEvent): void {
-  const element = event.currentTarget
-  if (!(element instanceof HTMLElement)) return
-
-  const overflow = element.scrollWidth - element.clientWidth
-  if (overflow <= 0) return
-
-  stopSlotAutoScroll()
-  slotScrollElement = element
-
-  if (element.scrollLeft >= overflow - 1) element.scrollLeft = 0
-
-  slotScrollTimer = setInterval(() => {
-    const target = slotScrollElement
-    if (!target) return
-
-    const maxScroll = target.scrollWidth - target.clientWidth
-    target.scrollLeft = Math.min(target.scrollLeft + 30, maxScroll)
-    if (target.scrollLeft >= maxScroll) stopSlotAutoScroll()
-  }, 50)
+function openPlanFromSlot(_date: string, slot: ScheduleMatrixSlot): void {
+  const entry = slot.entries[0]
+  if (entry) openScheduleEntry(entry)
 }
 
-function onSlotContentLeave(event: MouseEvent): void {
-  const element = event.currentTarget
-  stopSlotAutoScroll()
-  if (element instanceof HTMLElement) {
-    element.scrollTo({ left: 0, behavior: 'smooth' })
-  }
+function onGanttRowSelect(row: ScheduleGanttRow): void {
+  if (row.kind !== 'plan') return
+  const match = /^plan:(\d+)$/.exec(row.id)
+  if (!match?.[1]) return
+  openPlanFromEntry(Number(match[1]))
 }
 
-function slotRowKey(weekKey: string, start: string): string {
-  return `${weekKey}:${start}`
+function onPlanUpdated(updated: PlaneSchedule): void {
+  const index = domainPlans.value.findIndex(plan => plan.id === updated.id)
+  if (index >= 0) domainPlans.value.splice(index, 1, updated)
+  else domainPlans.value.push(updated)
+  void loadSchedule()
 }
 
 function openSlotConflict(dayDate: string, slot: ScheduleMatrixSlot): void {
@@ -276,87 +431,30 @@ function readDomainQuery(): number | null {
   return Number.isInteger(id) && id > 0 ? id : null
 }
 
-/**
- * Собственный group.teacher-домен ищем в списке видимых групповых доменов.
- * Если его ещё нет, а роль teacher есть — идемпотентно создаём/получаем через POST.
- */
-async function fetchOwnTeacherDomain(): Promise<LearnDomain | null> {
-  let listError: unknown = null
-  let found: LearnDomain | null = null
-
-  try {
-    let page = 1
-    while (page <= 20) {
-      const response = await api.get<{
-        data?: LearnDomain[]
-        meta?: { has_more_pages?: boolean }
-      }>('/learn-domains', {
-        params: { page, per_page: 100 },
-        refresh: true,
-        silent: true
-      })
-
-      const items = Array.isArray(response?.data) ? response.data : []
-      found = items.find(item => (
-        item.type === 'group.teacher' && item.user_id === user.value?.id
-      )) ?? null
-
-      if (found || !response?.meta?.has_more_pages) break
-      page += 1
-    }
-  } catch (error) {
-    listError = error
-  }
-
-  if (found) return found
-
-  if (!hasRole('teacher')) {
-    if (listError) throw listError
-    return null
-  }
-
-  return await api.post<LearnDomain>(
-    '/learn-domains',
-    { type: 'group.teacher' },
-    { silent: true }
-  )
-}
-
 async function loadDomains(): Promise<void> {
   loading.value = true
-  personalError.value = null
-  teacherError.value = null
+  domainsError.value = null
 
-  const [personalResult, teacherResult] = await Promise.allSettled([
-    api.get<LearnDomain>('/learn-domains/personal', {
+  try {
+    const response = await api.get<MyDomainsResponse>('/learn-domains/my', {
       refresh: true,
       silent: true
-    }),
-    fetchOwnTeacherDomain()
-  ])
-
-  if (personalResult.status === 'fulfilled') {
-    personalDomain.value = personalResult.value
-  } else {
-    personalDomain.value = null
-    personalError.value = getApiErrorMessage(
-      personalResult.reason,
-      'Не удалось загрузить личный домен'
-    )
-  }
-
-  if (teacherResult.status === 'fulfilled') {
-    teacherDomain.value = teacherResult.value
-  } else {
-    teacherDomain.value = null
-    teacherError.value = getApiErrorMessage(
-      teacherResult.reason,
-      'Не удалось загрузить публичный домен учителя'
-    )
+    })
+    domains.value = buildDomains(response)
+  } catch (error) {
+    domains.value = []
+    domainsError.value = getApiErrorMessage(error, 'Не удалось загрузить домены')
   }
 
   loading.value = false
   initializeSelection()
+}
+
+/** Домен по умолчанию: личный, иначе первый доступный. */
+function defaultDomain(): LearnDomain | null {
+  return domains.value.find(domain => domain.type === 'personal')
+    ?? domains.value[0]
+    ?? null
 }
 
 function initializeSelection(): void {
@@ -368,18 +466,25 @@ function initializeSelection(): void {
   }
 
   selectedDomainId.value = null
+  selectedLessonId.value = null
   settingsOpen.value = false
+  rightPanelKind.value = null
   queryWarning.value = null
 
   const id = readDomainQuery()
-  if (id === null) return
-
-  if (domains.value.some(domain => domain.id === id)) {
+  if (id !== null && domains.value.some(domain => domain.id === id)) {
     selectedDomainId.value = id
-    settingsOpen.value = true
-  } else {
+    settingsOpen.value = canViewSelectedDomainProperties.value
+    rightPanelKind.value = 'domain'
+    return
+  }
+
+  if (id !== null) {
     queryWarning.value = 'Домен из ссылки не найден среди доступных.'
   }
+
+  const fallback = defaultDomain()
+  if (fallback) selectedDomainId.value = fallback.id
 }
 
 function syncQuery(domainId: number): void {
@@ -392,17 +497,124 @@ function selectDomain(domain: LearnDomain): void {
     selectedDomainId.value = domain.id
     selectedPlanId.value = null
   }
-  settingsOpen.value = true
+  selectedLessonId.value = null
+  settingsOpen.value = canViewSelectedDomainProperties.value
+  rightPanelKind.value = 'domain'
   queryWarning.value = null
   syncQuery(domain.id)
 }
 
 function selectPlan(plan: PlaneSchedule): void {
+  if (!canViewSelectedDomainProperties.value) return
+  selectedLessonId.value = null
   selectedPlanId.value = plan.id
+  rightPanelKind.value = 'plan'
+  settingsOpen.value = true
+  queryWarning.value = null
 }
 
 function closeSettings(): void {
   settingsOpen.value = false
+}
+
+function planOrderStorageKey(domainId: number): string | null {
+  const userId = user.value?.id
+  if (!userId) return null
+  return `stedam:domain-plan-order:v1:${userId}:${domainId}`
+}
+
+function applyPlanOrder(domainId: number, items: PlaneSchedule[]): PlaneSchedule[] {
+  if (!import.meta.client) return items
+  const key = planOrderStorageKey(domainId)
+  if (!key) return items
+
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return items
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return items
+
+    const order = new Map<number, number>()
+    parsed.forEach((value, index) => {
+      const id = Number(value)
+      if (Number.isInteger(id) && id > 0) order.set(id, index)
+    })
+    if (order.size === 0) return items
+
+    return [...items].sort((a, b) => {
+      const aIndex = order.get(a.id) ?? Number.MAX_SAFE_INTEGER
+      const bIndex = order.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      return aIndex - bIndex || a.id - b.id
+    })
+  } catch {
+    return items
+  }
+}
+
+function persistPlanOrder(domainId: number): void {
+  if (!import.meta.client) return
+  const key = planOrderStorageKey(domainId)
+  if (!key) return
+
+  try {
+    localStorage.setItem(key, JSON.stringify(domainPlans.value.map(plan => plan.id)))
+  } catch {
+    // Порядок в списке — локальная настройка; ошибки хранилища не блокируют работу.
+  }
+}
+
+function movePlan(index: number, direction: -1 | 1): void {
+  const target = index + direction
+  if (target < 0 || target >= domainPlans.value.length) return
+  const item = domainPlans.value[index]
+  if (!item) return
+
+  domainPlans.value.splice(index, 1)
+  domainPlans.value.splice(target, 0, item)
+  if (selectedDomainId.value !== null) persistPlanOrder(selectedDomainId.value)
+}
+
+function askRemovePlan(plan: PlaneSchedule): void {
+  planDeleteTarget.value = plan
+  planDeleteOpen.value = true
+}
+
+async function confirmRemovePlan(close: () => void): Promise<void> {
+  const plan = planDeleteTarget.value
+  if (!plan || planDeleting.value) return
+
+  planDeleting.value = true
+  try {
+    await api.delete(`/plane-schedules/${plan.id}`, { silent: true })
+
+    if (selectedPlanId.value === plan.id) {
+      selectedPlanId.value = null
+      if (rightPanelKind.value === 'plan') {
+        rightPanelKind.value = null
+        settingsOpen.value = false
+      }
+    }
+
+    if (selectedDomainId.value !== null) {
+      await loadDomainPlans(selectedDomainId.value)
+      await loadSchedule()
+    }
+
+    toast.add({
+      title: 'Курс удалён из домена',
+      color: 'success'
+    })
+  } catch (error) {
+    toast.add({
+      title: 'Не удалось удалить курс',
+      description: getApiErrorMessage(error, 'Повторите попытку'),
+      color: 'error'
+    })
+  } finally {
+    planDeleting.value = false
+    planDeleteTarget.value = null
+    close()
+  }
 }
 
 async function ensureCourseTitles(courseIds: number[]): Promise<void> {
@@ -451,20 +663,21 @@ async function loadDomainPlans(domainId: number): Promise<void> {
 
     if (seq !== plansSeq) return
 
-    domainPlans.value = items
+    const orderedItems = applyPlanOrder(domainId, items)
+    domainPlans.value = orderedItems
 
     if (
       selectedPlanId.value !== null
-      && !items.some(plan => plan.id === selectedPlanId.value)
+      && !orderedItems.some(plan => plan.id === selectedPlanId.value)
     ) {
       selectedPlanId.value = null
     }
 
-    if (selectedPlanId.value === null && items.length > 0) {
-      selectedPlanId.value = items[0]!.id
+    if (selectedPlanId.value === null && orderedItems.length > 0) {
+      selectedPlanId.value = orderedItems[0]!.id
     }
 
-    await ensureCourseTitles(items.map(plan => plan.object_id))
+    await ensureCourseTitles(orderedItems.map(plan => plan.object_id))
   } catch (error) {
     if (seq !== plansSeq) return
     domainPlans.value = []
@@ -477,7 +690,7 @@ async function loadDomainPlans(domainId: number): Promise<void> {
 
 async function loadSchedule(): Promise<void> {
   const domain = selectedDomain.value
-  if (!domain || !scheduleWeekStart.value) {
+  if (!domain || !scheduleViewFrom.value || !scheduleViewTo.value) {
     scheduleDomain.value = null
     scheduleError.value = null
     scheduleLoading.value = false
@@ -489,8 +702,8 @@ async function loadSchedule(): Promise<void> {
   scheduleError.value = null
   scheduleDomain.value = null
 
-  const from = scheduleWeekStart.value
-  const to = addDaysToSandboxLocalDate(from, WEEK_DAYS - 1)
+  const from = scheduleViewFrom.value
+  const to = scheduleViewTo.value
   const query = new URLSearchParams({
     'domain_ids[]': String(domain.id),
     'date_from': from,
@@ -523,15 +736,41 @@ function retryPlans(): void {
   void loadDomainPlans(selectedDomainId.value)
 }
 
-function shiftScheduleWeek(days: number): void {
-  if (!scheduleWeekStart.value) return
-  scheduleWeekStart.value = addDaysToSandboxLocalDate(scheduleWeekStart.value, days)
+function applySchedulePeriod(mode: SandboxViewPeriod): void {
+  const domain = selectedDomain.value
+  if (!domain) return
+
+  scheduleViewMode.value = mode
+  if (mode === 'custom') return
+
+  const range = resolveSandboxViewPeriod(domain.timezone, mode)
+  scheduleViewFrom.value = range.viewFrom
+  scheduleViewTo.value = range.viewTo
   void loadSchedule()
 }
 
-function goToCurrentWeek(): void {
-  if (!selectedDomain.value) return
-  scheduleWeekStart.value = sandboxWeekStart(todayInTimeZone(selectedDomain.value.timezone))
+function shiftScheduleView(direction: -1 | 1): void {
+  if (!scheduleViewFrom.value || !scheduleViewTo.value) return
+
+  const mode = scheduleViewMode.value
+  if (mode === 'current-month') {
+    const monthStart = sandboxMonthStart(scheduleViewFrom.value)
+    const anchor = addDaysToSandboxLocalDate(monthStart, direction > 0 ? 32 : -1)
+    scheduleViewFrom.value = sandboxMonthStart(anchor)
+    scheduleViewTo.value = sandboxMonthEnd(anchor)
+  } else if (mode === 'today-tomorrow') {
+    scheduleViewFrom.value = addDaysToSandboxLocalDate(scheduleViewFrom.value, direction)
+    scheduleViewTo.value = addDaysToSandboxLocalDate(scheduleViewTo.value, direction)
+  } else if (mode === 'custom') {
+    const span = sandboxDaysBetween(scheduleViewFrom.value, scheduleViewTo.value)
+    const step = Number.isFinite(span) && span > 0 ? span : 1
+    scheduleViewFrom.value = addDaysToSandboxLocalDate(scheduleViewFrom.value, direction * step)
+    scheduleViewTo.value = addDaysToSandboxLocalDate(scheduleViewTo.value, direction * step)
+  } else {
+    scheduleViewFrom.value = addDaysToSandboxLocalDate(scheduleViewFrom.value, direction * WEEK_DAYS)
+    scheduleViewTo.value = addDaysToSandboxLocalDate(scheduleViewTo.value, direction * WEEK_DAYS)
+  }
+
   void loadSchedule()
 }
 
@@ -551,12 +790,8 @@ function onPlanCreated(): void {
 }
 
 function replaceDomain(updated: LearnDomain): void {
-  if (personalDomain.value?.id === updated.id) {
-    personalDomain.value = updated
-  }
-  if (teacherDomain.value?.id === updated.id) {
-    teacherDomain.value = updated
-  }
+  const index = domains.value.findIndex(domain => domain.id === updated.id)
+  if (index >= 0) domains.value.splice(index, 1, updated)
   if (selectedDomainId.value === updated.id) {
     void loadDomainPlans(updated.id)
     void loadSchedule()
@@ -586,6 +821,8 @@ let pointerDownInPanelContext = false
 
 function isPanelContextTarget(target: Element): boolean {
   if (target.closest('[data-domain-row]')) return true
+  if (target.closest('[data-plan-row]')) return true
+  if (target.closest('[data-schedule-entry]')) return true
   if (target.closest('[data-panel-resizer]')) return true
   if (target.closest('.cursor-col-resize')) return true
   if (isInsideRightPanel(target)) return true
@@ -628,7 +865,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  stopSlotAutoScroll()
   document.removeEventListener('pointerdown', onDocumentPointerDown, true)
   document.removeEventListener('click', onDocumentClickCapture, true)
   document.removeEventListener('click', onDocumentClick)
@@ -648,15 +884,24 @@ watch(
     if (id === selectedDomainId.value) return
 
     queryWarning.value = null
-    if (id !== null && domains.value.some(domain => domain.id === id)) {
-      selectedDomainId.value = id
-      settingsOpen.value = true
-      return
+    if (id !== null) {
+      if (domains.value.some(domain => domain.id === id)) {
+        selectedDomainId.value = id
+        settingsOpen.value = canViewSelectedDomainProperties.value
+        rightPanelKind.value = 'domain'
+        return
+      }
+      queryWarning.value = 'Домен из ссылки не найден среди доступных.'
     }
 
-    selectedDomainId.value = null
+    const fallback = defaultDomain()
     settingsOpen.value = false
-    if (id !== null) queryWarning.value = 'Домен из ссылки не найден среди доступных.'
+    if (fallback) {
+      selectedDomainId.value = fallback.id
+    } else {
+      selectedDomainId.value = null
+      rightPanelKind.value = null
+    }
   }
 )
 
@@ -667,19 +912,25 @@ watch(selectedDomainId, (domainId) => {
   plansError.value = null
   plansLoading.value = false
   selectedPlanId.value = null
+  selectedLessonId.value = null
+  rightPanelKind.value = domainId === null ? null : 'domain'
   scheduleDomain.value = null
   scheduleError.value = null
   scheduleLoading.value = false
 
   if (domainId === null) {
-    scheduleWeekStart.value = ''
+    scheduleViewFrom.value = ''
+    scheduleViewTo.value = ''
     return
   }
 
   const domain = domains.value.find(item => item.id === domainId)
   if (!domain) return
 
-  scheduleWeekStart.value = sandboxWeekStart(todayInTimeZone(domain.timezone))
+  scheduleViewMode.value = 'today-week-end'
+  const range = resolveSandboxViewPeriod(domain.timezone, scheduleViewMode.value)
+  scheduleViewFrom.value = range.viewFrom
+  scheduleViewTo.value = range.viewTo
   void loadDomainPlans(domainId)
   void loadSchedule()
 }, { immediate: true })
@@ -689,9 +940,9 @@ watch(selectedDomainId, (domainId) => {
   <ConstructPanels
     data-domains-panels
     :main-title="mainTitle"
-    right-title="Настройки домена"
+    :right-title="rightPanelTitle"
     :display-left="true"
-    :display-right="settingsPanelVisible"
+    :display-right="rightPanelVisible"
     :mobile-right-drawer="true"
     :display-viewport-selector="false"
     :default-left-width="320"
@@ -724,22 +975,13 @@ watch(selectedDomainId, (domainId) => {
         />
 
         <UAlert
-          v-if="rowErrors.length > 0 && !loading"
+          v-if="domainsError && !loading"
           color="warning"
           variant="subtle"
           icon="i-lucide-triangle-alert"
-          title="Не все домены удалось загрузить"
+          title="Не удалось загрузить домены"
+          :description="domainsError"
         >
-          <template #description>
-            <ul class="list-inside list-disc space-y-0.5">
-              <li
-                v-for="message in rowErrors"
-                :key="message"
-              >
-                {{ message }}
-              </li>
-            </ul>
-          </template>
           <template #actions>
             <UButton
               color="neutral"
@@ -763,7 +1005,7 @@ watch(selectedDomainId, (domainId) => {
         </div>
 
         <p
-          v-else-if="domains.length === 0 && rowErrors.length === 0"
+          v-else-if="domains.length === 0 && !domainsError"
           class="py-4 text-center text-xs text-muted"
         >
           Домены не найдены
@@ -847,28 +1089,69 @@ watch(selectedDomainId, (domainId) => {
                 class="space-y-0.5"
               >
                 <li
-                  v-for="plan in domainPlans"
+                  v-for="(plan, index) in domainPlans"
                   :key="plan.id"
                 >
-                  <button
-                    type="button"
-                    class="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors"
+                  <div
+                    data-plan-row
+                    class="flex items-center gap-0.5 rounded-md transition-colors"
                     :class="selectedPlanId === plan.id
                       ? 'bg-primary/10 text-primary'
                       : 'text-default hover:bg-[var(--ui-bg-elevated,#f9fafb)]'"
-                    @click="selectPlan(plan)"
                   >
-                    <UIcon
-                      name="i-lucide-book-open"
-                      class="size-3.5 shrink-0"
-                    />
-                    <span class="min-w-0 flex-1 truncate text-xs font-medium">
-                      {{ courseTitle(plan.object_id) }}
-                    </span>
-                    <span class="shrink-0 text-[11px] text-muted">
-                      {{ plan.duration }} ур.
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2 py-1.5 text-left"
+                      @click="selectPlan(plan)"
+                    >
+                      <span
+                        class="size-2.5 shrink-0 rounded-full"
+                        :style="{ backgroundColor: schedulePlanColor(plan.id) }"
+                        aria-hidden="true"
+                      />
+                      <span class="min-w-0 flex-1 truncate text-xs font-medium">
+                        {{ courseTitle(plan.object_id) }}
+                      </span>
+                      <span class="shrink-0 text-[11px] text-muted">
+                        {{ plan.duration }} ур.
+                      </span>
+                    </button>
+
+                    <div class="flex shrink-0 items-center">
+                      <UButton
+                        icon="i-lucide-arrow-up"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        square
+                        title="Переместить выше"
+                        aria-label="Переместить выше"
+                        :disabled="index === 0"
+                        @click.stop="movePlan(index, -1)"
+                      />
+                      <UButton
+                        icon="i-lucide-arrow-down"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        square
+                        title="Переместить ниже"
+                        aria-label="Переместить ниже"
+                        :disabled="index === domainPlans.length - 1"
+                        @click.stop="movePlan(index, 1)"
+                      />
+                      <UButton
+                        icon="i-lucide-trash-2"
+                        color="error"
+                        variant="ghost"
+                        size="xs"
+                        square
+                        title="Удалить курс"
+                        aria-label="Удалить курс"
+                        @click.stop="askRemovePlan(plan)"
+                      />
+                    </div>
+                  </div>
                 </li>
               </ul>
             </div>
@@ -955,12 +1238,12 @@ watch(selectedDomainId, (domainId) => {
                     variant="ghost"
                     size="sm"
                     square
-                    aria-label="Предыдущая неделя"
-                    title="Предыдущая неделя"
-                    @click="shiftScheduleWeek(-7)"
+                    :aria-label="scheduleShiftLabels.prev"
+                    :title="scheduleShiftLabels.prev"
+                    @click="shiftScheduleView(-1)"
                   />
-                  <span class="min-w-[150px] text-center text-sm font-medium text-highlighted">
-                    {{ scheduleWeekLabel }}
+                  <span class="min-w-[170px] text-center text-sm font-medium text-highlighted">
+                    {{ scheduleRangeLabel }}
                   </span>
                   <UButton
                     icon="i-lucide-chevron-right"
@@ -968,18 +1251,35 @@ watch(selectedDomainId, (domainId) => {
                     variant="ghost"
                     size="sm"
                     square
-                    aria-label="Следующая неделя"
-                    title="Следующая неделя"
-                    @click="shiftScheduleWeek(7)"
+                    :aria-label="scheduleShiftLabels.next"
+                    :title="scheduleShiftLabels.next"
+                    @click="shiftScheduleView(1)"
                   />
                 </div>
-                <UButton
-                  color="neutral"
-                  variant="soft"
-                  size="xs"
-                  label="Текущая неделя"
-                  @click="goToCurrentWeek"
-                />
+
+                <UDropdownMenu
+                  :items="schedulePeriodItems"
+                  :content="{ align: 'start' }"
+                >
+                  <UButton
+                    :label="scheduleViewModeLabel"
+                    trailing-icon="i-lucide-chevron-down"
+                    color="neutral"
+                    variant="soft"
+                    size="xs"
+                    aria-label="Выбрать период"
+                  />
+                </UDropdownMenu>
+
+                <div
+                  v-if="scheduleViewMode === 'custom'"
+                  class="w-72"
+                >
+                  <DomainsDateRangePickerField
+                    v-model="scheduleRangeModel"
+                    aria-label="Выбрать диапазон дат отображения"
+                  />
+                </div>
               </div>
 
               <UAlert
@@ -1013,215 +1313,92 @@ watch(selectedDomainId, (domainId) => {
               </div>
 
               <template v-else>
-                <div
-                  v-if="!hasScheduleEntries"
-                  class="rounded-lg border border-dashed border-default p-4 text-center text-xs text-muted"
-                >
-                  На этой неделе занятий нет
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs font-medium text-muted">
+                    Представление
+                  </span>
+                  <div
+                    class="inline-flex rounded-lg border border-default bg-elevated p-1"
+                    role="tablist"
+                    aria-label="Представление расписания"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      class="cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors"
+                      :class="scheduleView === 'gantt'
+                        ? 'bg-default text-highlighted shadow-sm'
+                        : 'text-muted hover:text-highlighted'"
+                      :aria-selected="scheduleView === 'gantt'"
+                      @click="scheduleView = 'gantt'"
+                    >
+                      Линия времени
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors"
+                      :class="scheduleView === 'grid'
+                        ? 'bg-default text-highlighted shadow-sm'
+                        : 'text-muted hover:text-highlighted'"
+                      :aria-selected="scheduleView === 'grid'"
+                      @click="scheduleView = 'grid'"
+                    >
+                      Расписание
+                    </button>
+                  </div>
                 </div>
 
-                <template v-if="isPeriodicalDomain">
-                  <div class="overflow-hidden">
-                    <div
-                      class="grid grid-cols-[64px_repeat(7,minmax(0,1fr))]"
-                      @mouseleave="hoveredCalendarRowKey = null"
-                    >
-                      <div
-                        class="border-b border-r border-default px-2 py-2"
-                        @mouseover="hoveredCalendarRowKey = null"
-                      />
-                      <div
-                        v-for="(day, dayIndex) in scheduleCalendarDays"
-                        :key="day.date"
-                        class="border-b border-default px-2 py-2"
-                        :class="dayIndex === scheduleCalendarDays.length - 1 ? '' : 'border-r'"
-                        @mouseover="hoveredCalendarRowKey = null"
-                      >
-                        <div class="flex min-w-0 items-baseline gap-1">
-                          <span
-                            class="shrink-0 text-[10px]"
-                            :class="isSandboxWeekend(day.date) ? 'text-error' : 'text-muted'"
-                          >
-                            {{ sandboxWeekdayLabel(day.date) }}
-                          </span>
-                          <span
-                            class="shrink-0 text-sm font-bold leading-none"
-                            :class="isSandboxWeekend(day.date) ? 'text-error' : 'text-highlighted'"
-                          >
-                            {{ sandboxDateParts(day.date).day }}
-                          </span>
-                          <span class="truncate text-[10px] text-muted">
-                            {{ sandboxDateParts(day.date).rest }}
-                          </span>
-                        </div>
-                      </div>
-
-                      <template
-                        v-for="(row, rowIndex) in scheduleCalendarRows"
-                        :key="row.start"
-                      >
-                        <div
-                          class="border-r border-default px-2 py-1 text-right font-mono text-[11px] tabular-nums text-muted transition-colors"
-                          :class="[
-                            rowIndex === scheduleCalendarRows.length - 1 ? '' : 'border-b',
-                            hoveredCalendarRowKey === slotRowKey('week', row.start) ? 'bg-elevated/50' : ''
-                          ]"
-                          @mouseover="hoveredCalendarRowKey = slotRowKey('week', row.start)"
-                        >
-                          {{ row.start }}
-                        </div>
-                        <div
-                          v-for="(cell, cellIndex) in row.cells"
-                          :key="cell.day.date"
-                          class="min-w-0 border-default p-1 transition-colors"
-                          :class="[
-                            cellIndex === row.cells.length - 1 ? '' : 'border-r',
-                            rowIndex === scheduleCalendarRows.length - 1 ? '' : 'border-b',
-                            hoveredCalendarRowKey === slotRowKey('week', row.start) ? 'bg-elevated/50' : ''
-                          ]"
-                          @mouseover="hoveredCalendarRowKey = slotRowKey('week', row.start)"
-                        >
-                          <div
-                            v-if="cell.slot && cell.slot.entries.length > 0"
-                            class="flex min-w-0 items-start gap-1"
-                          >
-                            <div
-                              data-slot-scroll
-                              class="min-w-0 flex-1 space-y-1 overflow-x-auto"
-                              @mouseenter="onSlotContentEnter"
-                              @mouseleave="onSlotContentLeave"
-                            >
-                              <div
-                                v-for="entry in cell.slot.entries"
-                                :key="cell.slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
-                                class="flex w-max min-w-full items-center gap-1.5 whitespace-nowrap rounded-sm border border-default/50 bg-elevated/20 px-1.5 py-1 text-xs"
-                              >
-                                <span
-                                  class="size-2 shrink-0 rounded-full bg-primary"
-                                  aria-hidden="true"
-                                />
-                                <span class="font-medium text-highlighted">
-                                  {{ entryTitle(entry) }}
-                                </span>
-                                <span class="text-[11px] text-muted">
-                                  · урок #{{ entry.lesson_id }}
-                                </span>
-                              </div>
-                            </div>
-                            <button
-                              v-if="cell.slot.conflict"
-                              type="button"
-                              class="shrink-0 inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
-                              title="Конфликт в слоте"
-                              aria-label="Конфликт в слоте"
-                              @click.stop="openSlotConflict(cell.day.date, cell.slot)"
-                            >
-                              <UIcon
-                                name="i-lucide-triangle-alert"
-                                class="size-3.5"
-                              />
-                            </button>
-                          </div>
-                        </div>
-                      </template>
-                    </div>
-                  </div>
-
+                <template v-if="scheduleView === 'grid'">
                   <div
-                    v-if="scheduleCalendarRows.length === 0"
-                    class="mt-2 text-center text-xs text-muted"
+                    v-if="scheduleCalendarWeeks.length === 0"
+                    class="py-8 text-center text-sm text-muted"
                   >
-                    Нет уроков
+                    За выбранный период нет данных для отображения
                   </div>
+
+                  <ScheduleCalendar
+                    v-else
+                    :calendar-weeks="scheduleCalendarWeeks"
+                    :uses-full-week-calendar="scheduleUsesFullWeekCalendar"
+                    :today-date="scheduleTodayDate"
+                    @slot-click="openPlanFromSlot"
+                    @conflict-click="openSlotConflict"
+                  >
+                    <template #entries="{ block }">
+                      <div
+                        v-for="entry in block.slot.entries"
+                        :key="block.slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
+                        data-schedule-entry
+                        class="flex w-max min-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm px-1 py-0.5 text-xs"
+                        :style="{ color: entryColor(entry) }"
+                        :title="entryTitle(entry)"
+                        @click.stop="openScheduleEntry(entry)"
+                      >
+                        <span class="font-medium">{{ entryTitle(entry) }}</span>
+                        <span class="opacity-70">· урок {{ entry.lesson_id }}</span>
+                      </div>
+                    </template>
+                  </ScheduleCalendar>
                 </template>
 
-                <template v-else>
-                  <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                    <div
-                      v-for="day in scheduleDays"
-                      :key="day.date"
-                      class="rounded-xl border p-2"
-                      :class="day.date === todayLocal
-                        ? 'border-primary/40 bg-primary/5'
-                        : 'border-default/60'"
-                    >
-                      <div class="flex items-baseline justify-between gap-2">
-                        <span class="text-sm font-semibold text-highlighted">
-                          {{ sandboxWeekdayLabel(day.date) }}
-                        </span>
-                        <span class="text-xs text-muted">
-                          {{ formatSandboxLocalDate(day.date) }}
-                        </span>
-                      </div>
-
-                      <div
-                        v-if="day.slots.length === 0"
-                        class="mt-2 text-xs text-muted"
-                      >
-                        Нет занятий
-                      </div>
-
-                      <div
-                        v-else
-                        class="mt-2 space-y-2"
-                      >
-                        <div
-                          v-for="slot in day.slots"
-                          :key="slot.start"
-                          class="rounded-md border p-1.5"
-                          :class="slot.conflict
-                            ? 'border-warning/60 bg-warning/5'
-                            : 'border-default/50 bg-elevated/20'"
-                        >
-                          <div class="flex items-center justify-between gap-2">
-                            <div class="text-[11px] font-mono text-muted">
-                              {{ slot.start_local }}–{{ slot.end_local }}
-                            </div>
-                            <button
-                              v-if="slot.conflict"
-                              type="button"
-                              class="inline-flex cursor-pointer items-center rounded p-0.5 text-warning transition-colors hover:bg-warning/10"
-                              title="Конфликт в слоте"
-                              aria-label="Конфликт в слоте"
-                              @click.stop="openSlotConflict(day.date, slot)"
-                            >
-                              <UIcon
-                                name="i-lucide-triangle-alert"
-                                class="size-3.5"
-                              />
-                            </button>
-                          </div>
-                          <div
-                            v-if="slot.entries.length > 0"
-                            data-slot-scroll
-                            class="mt-1.5 space-y-1.5 overflow-x-auto"
-                            @mouseenter="onSlotContentEnter"
-                            @mouseleave="onSlotContentLeave"
-                          >
-                            <div
-                              v-for="entry in slot.entries"
-                              :key="slot.start + '-' + entry.plane_schedule_id + '-' + entry.lesson_id"
-                              class="flex w-max min-w-full items-start gap-1.5 whitespace-nowrap"
-                            >
-                              <span
-                                class="mt-1 size-2 shrink-0 rounded-full bg-primary"
-                                aria-hidden="true"
-                              />
-                              <div class="min-w-0">
-                                <div class="text-xs font-medium text-highlighted">
-                                  {{ entryTitle(entry) }}
-                                </div>
-                                <div class="text-[11px] text-muted">
-                                  Урок #{{ entry.lesson_id }}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                <div v-else>
+                  <div
+                    v-if="scheduleGanttData.rows.length === 0"
+                    class="py-8 text-center text-sm text-muted"
+                  >
+                    Нет данных для диаграммы
                   </div>
-                </template>
+
+                  <ScheduleGantt
+                    v-else
+                    :data="scheduleGanttData"
+                    :view-from="scheduleViewFrom"
+                    :view-to="scheduleViewTo"
+                    :time-zone="selectedDomain?.timezone || 'UTC'"
+                    @select="onGanttRowSelect"
+                  />
+                </div>
               </template>
             </template>
           </template>
@@ -1229,8 +1406,20 @@ watch(selectedDomainId, (domainId) => {
       </div>
     </template>
     <template #right>
+      <LessonDetailPanel
+        v-if="rightPanelKind === 'lesson' && selectedLessonId !== null"
+        :key="selectedLessonId"
+        :lesson-id="selectedLessonId"
+      />
+      <PlanSchedulePanel
+        v-else-if="canViewSelectedDomainProperties && rightPanelKind === 'plan' && selectedDomain && selectedPlan"
+        :key="selectedPlan.id"
+        :domain="selectedDomain"
+        :plan="selectedPlan"
+        @updated="onPlanUpdated"
+      />
       <SettingsPanel
-        v-if="selectedDomain"
+        v-else-if="canViewSelectedDomainProperties && selectedDomain && (rightPanelKind === 'domain' || rightPanelKind === 'plan')"
         :domain="selectedDomain"
         @updated="replaceDomain"
         @close="closeSettings"
@@ -1276,6 +1465,36 @@ watch(selectedDomainId, (domainId) => {
     </template>
   </UModal>
 
+  <UModal
+    v-model:open="planDeleteOpen"
+    title="Удалить курс из домена?"
+    :description="planDeleteTarget ? courseTitle(planDeleteTarget.object_id) : undefined"
+  >
+    <template #body>
+      <p class="text-sm text-muted">
+        Расписание курса будет удалено. Запланированные не начатые уроки будут
+        удалены, начатые и завершённые останутся.
+      </p>
+    </template>
+
+    <template #footer="{ close }">
+      <div class="flex w-full items-center justify-end gap-2">
+        <UButton
+          color="neutral"
+          variant="ghost"
+          label="Отмена"
+          @click="close"
+        />
+        <UButton
+          color="error"
+          label="Удалить"
+          :loading="planDeleting"
+          @click="confirmRemovePlan(close)"
+        />
+      </div>
+    </template>
+  </UModal>
+
   <DomainsAddPlanModal
     v-model:open="addPlanOpen"
     :domain="addPlanDomain"
@@ -1292,15 +1511,5 @@ watch(selectedDomainId, (domainId) => {
  */
 [data-domains-panels] :deep(main > header > div:last-child) {
   grid-column: 3;
-}
-
-[data-slot-scroll] {
-  overflow-y: hidden;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-[data-slot-scroll]::-webkit-scrollbar {
-  display: none;
 }
 </style>
