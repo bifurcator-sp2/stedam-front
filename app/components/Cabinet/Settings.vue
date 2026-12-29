@@ -213,6 +213,37 @@ const savingDirection = ref(false)
 const savingGlobalSearch = ref(false)
 const toast = useToast()
 
+// --- Настройки аналитических cookie ---
+const allowCookies = ref(false)
+
+// При загрузке страницы проверяем текущий статус
+onMounted(() => {
+  const consent = localStorage.getItem('cookie_consent')
+  allowCookies.value = consent === 'accepted'
+})
+
+// Обработчик переключения
+function handleCookieToggle(value: boolean) {
+  localStorage.setItem('cookie_consent', value ? 'accepted' : 'declined')
+
+  if (value) {
+    toast.add({
+      title: t('cookies.accepted', 'Аналитика включена'),
+      description: t('cookies.acceptedDesc', 'Мы будем использовать файлы cookie для улучшения сайта.'),
+      color: 'success'
+    })
+    // Здесь можно инициализировать Яндекс.Метрику или Google Analytics
+    // window.ym(...)
+  } else {
+    toast.add({
+      title: t('cookies.declined', 'Аналитика отключена'),
+      description: t('cookies.declinedDesc', 'Мы не будем собирать аналитические данные.'),
+      color: 'warning'
+    })
+    // Здесь можно удалить куки аналитики, если нужно
+  }
+}
+
 async function onDirectionChange(value: unknown) {
   if (value !== 'ltr' && value !== 'rtl') return
   if (savingDirection.value || value === direction.value) return
@@ -350,6 +381,38 @@ async function onSubmit() {
             :model-value="globalSearchOnDesktops"
             :loading="savingGlobalSearch"
             @update:model-value="onGlobalSearchOnDesktopsChange"
+          />
+        </div>
+      </div>
+    </UCard>
+
+    <UCard variant="subtle">
+      <template #header>
+        <div class="flex items-center gap-3">
+          <UIcon name="i-lucide-cookie" class="w-6 h-6 text-primary" />
+          <div>
+            <h3 class="font-semibold text-highlighted">
+              {{ t('privacy.cookie_settings.title', 'Настройки аналитических cookie') }}
+            </h3>
+            <p class="text-sm text-muted">
+              {{ t('privacy.cookie_settings.description', 'Вы можете изменить свое решение в любой момент.') }}
+            </p>
+          </div>
+        </div>
+      </template>
+
+      <div class="flex items-center justify-between gap-4">
+        <div class="text-sm text-muted">
+          {{ t('privacy.cookies.analytics_text') }}
+        </div>
+        <div class="flex items-center gap-3 shrink-0">
+          <span class="text-sm font-medium" :class="allowCookies ? 'text-primary' : 'text-muted'">
+            {{ allowCookies ? t('cookies.accepted_short', 'Включено') : t('cookies.declined_short', 'Отключено') }}
+          </span>
+          <USwitch
+            v-model="allowCookies"
+            size="lg"
+            @update:model-value="handleCookieToggle"
           />
         </div>
       </div>

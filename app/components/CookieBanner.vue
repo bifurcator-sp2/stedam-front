@@ -1,7 +1,14 @@
 <!-- app/components/CookieBanner.vue -->
 <script setup lang="ts">
 const { t } = useI18n()
+const { roles } = useAuth()
 const isVisible = ref(false)
+
+// Если у пользователя уже выбраны роли — ведём в кабинет,
+// иначе на публичную страницу, доступную без авторизации и ролей.
+const privacyLink = computed(() =>
+  roles.value.length > 0 ? '/profile/privacy' : '/privacy'
+)
 
 // Проверяем, давал ли пользователь уже согласие
 onMounted(() => {
@@ -50,7 +57,7 @@ function declineCookies() {
               </h3>
               <p class="text-xs text-muted mt-1 leading-relaxed">
                 {{ t('cookies.description', 'Этот сайт использует файлы cookie для улучшения работы, аналитики и персонализации. Продолжая использовать сайт, вы соглашаетесь с нашей политикой.') }}
-                <ULink to="/profile/privacy" class="text-primary hover:underline" target="_blank">
+                <ULink :to="privacyLink" class="text-primary hover:underline" target="_blank">
                   {{ t('cookies.policy', 'Политика конфиденциальности') }}
                 </ULink>.
               </p>
