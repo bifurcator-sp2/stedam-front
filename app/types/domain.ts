@@ -232,6 +232,32 @@ export interface DomainCycleOverridesResponse {
   changed_plan_ids: number[]
 }
 
+export interface ScheduleConflictEntity {
+  id: number | null
+  title: string | null
+}
+
+export interface ScheduleConflictOccurrence {
+  domain: ScheduleConflictEntity
+  course: ScheduleConflictEntity
+  lesson: ScheduleConflictEntity
+  start: string
+  end: string
+}
+
+export interface ScheduleConflictDetail {
+  first: ScheduleConflictOccurrence
+  second: ScheduleConflictOccurrence
+  overlap: { start: string, end: string }
+}
+
+export interface ScheduleConflictAnalysisResponse {
+  has_conflicts: boolean
+  message: string
+  report: string
+  conflicts: ScheduleConflictDetail[]
+}
+
 export interface LearnDomain {
   id: number
   user_id: number
@@ -241,6 +267,8 @@ export interface LearnDomain {
   title: string
   description: string | null
   rules?: DomainScheduleRules | null
+  /** personal: последний отчёт о пересечениях (null — анализ ещё не запускали). */
+  conflicts?: ScheduleConflictDetail[] | null
   created_at: string
   updated_at: string
 }

@@ -6,6 +6,8 @@ import type {
   PlaneSchedule,
   ScheduleMatrix,
   ScheduleMatrixDay,
+  ScheduleConflictAnalysisResponse,
+  ScheduleConflictDetail,
   ScheduleMatrixDomain,
   ScheduleMatrixEntry,
   ScheduleMatrixSlot
@@ -43,6 +45,13 @@ const domains = ref<LearnDomain[]>([])
 const domainsError = ref<string | null>(null)
 const loading = ref(true)
 const queryWarning = ref<string | null>(null)
+const conflictsAnalyzing = ref(false)
+
+const conflictsLoadingBinding = computed(() => ({
+  value: conflictsAnalyzing.value,
+  action: 'Проверка расписания',
+  statusText: 'Поиск пересечений в расписании…'
+}))
 
 /** Домен, расписание которого открыто (синхронизируется с ?domain=). */
 const selectedDomainId = ref<number | null>(null)
@@ -133,6 +142,14 @@ const selectedDomain = computed<LearnDomain | null>(() => {
   if (selectedDomainId.value === null) return null
   return domains.value.find(domain => domain.id === selectedDomainId.value) ?? null
 })
+
+/** Сохранённая детализация пересечений из личного домена (personal.conflicts). */
+const personalConflicts = computed<ScheduleConflictDetail[] | null>(() => {
+  const personal = domains.value.find(domain => domain.type === 'personal')
+  return Array.isArray(personal?.conflicts) ? personal.conflicts : null
+})
+
+const hasScheduleConflicts = computed(() => (personalConflicts.value?.length ?? 0) > 0)
 
 /**
  * Правая панель со свойствами домена/курса доступна только владельцу домена.
@@ -429,6 +446,50 @@ function readDomainQuery(): number | null {
 
   const id = Number(trimmed)
   return Number.isInteger(id) && id > 0 ? id : null
+}
+
+function applyPersonalConflicts(conflicts: ScheduleConflictDetail[]): void {
+  const personal = domains.value.find(domain => domain.type === 'personal')
+  if (!personal) return
+  personal.conflicts = conflicts
+}
+
+async function analyzeScheduleConflicts(): Promise<void> {
+  if (conflictsAnalyzing.value) return
+
+  conflictsAnalyzing.value = true
+  try {
+    const report = await api.post<ScheduleConflictAnalysisResponse>(
+      '/schedule/conflicts/analyze',
+      undefined,
+      { silent: true }
+    )
+
+    applyPersonalConflicts(Array.isArray(report?.conflicts) ? report.conflicts : [])
+
+    if (report?.has_conflicts) {
+      toast.add({
+        title: report.message || 'В расписании есть пересечения',
+        description: 'Откройте страницу конфликтов, чтобы посмотреть детали.',
+        color: 'warning',
+        icon: 'i-lucide-triangle-alert'
+      })
+    } else {
+      toast.add({
+        title: report?.message || 'Пересечений в расписании нет',
+        color: 'success',
+        icon: 'i-lucide-circle-check'
+      })
+    }
+  } catch (error) {
+    toast.add({
+      title: 'Не удалось проверить расписание',
+      description: getApiErrorMessage(error, 'Повторите попытку'),
+      color: 'error'
+    })
+  } finally {
+    conflictsAnalyzing.value = false
+  }
 }
 
 async function loadDomains(): Promise<void> {
@@ -938,6 +999,7 @@ watch(selectedDomainId, (domainId) => {
 
 <template>
   <ConstructPanels
+    v-stedam-loading="conflictsLoadingBinding"
     data-domains-panels
     :main-title="mainTitle"
     :right-title="rightPanelTitle"
@@ -963,6 +1025,30 @@ watch(selectedDomainId, (domainId) => {
           size="md"
           variant="solid"
           block
+        />
+
+        <UButton
+          v-if="hasScheduleConflicts"
+          to="/domains/conflicts"
+          icon="i-lucide-triangle-alert"
+          label="Найдены конфликты"
+          color="error"
+          size="md"
+          variant="solid"
+          block
+        />
+
+        <UButton
+          v-else
+          icon="i-lucide-search-check"
+          label="Проверить конфликты"
+          color="neutral"
+          size="md"
+          variant="soft"
+          block
+          :loading="conflictsAnalyzing"
+          :disabled="conflictsAnalyzing"
+          @click="analyzeScheduleConflicts"
         />
 
         <UAlert

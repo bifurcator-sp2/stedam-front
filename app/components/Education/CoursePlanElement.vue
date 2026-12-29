@@ -7,23 +7,36 @@ const props = withDefaults(
     plan: CoursePlanItem
     /** Заявка на запись уже отправлена в текущей сессии. */
     requestPending?: boolean
+    /** Курс уже добавлен в личное расписание в текущей сессии. */
+    scheduled?: boolean
   }>(),
   {
-    requestPending: false
+    requestPending: false,
+    scheduled: false
   }
 )
 
 const emit = defineEmits<{
-  (e: 'open' | 'enroll', plan: CoursePlanItem): void
+  (e: 'open' | 'enroll' | 'self-enroll', plan: CoursePlanItem): void
   (e: 'open-taxonomy', id: number): void
 }>()
 
 const TITLE_FALLBACK = 'Без названия'
 const DESCRIPTION_FALLBACK = 'Без описания'
 
-// Открыть курс можно только после записи: для остальных он недоступен
-// через GET /api/courses/{id}.
-const canOpen = computed(() => props.plan.is_enrolled)
+// Платформенный курс без публичного плана добавляется в личное расписание
+// самостоятельной записью (POST /plane-schedules/self-enroll). Экземпляр
+// плана (plane_schedule_id задан) по-прежнему требует заявки преподавателю.
+const isSelfEnroll = computed(() =>
+  props.plan.platform === true && props.plan.plane_schedule_id == null
+)
+
+// Курс добавлен в личное расписание (или запись уже есть): карточку можно
+// открыть. Для остальных GET /api/courses/{id} недоступен.
+const isScheduled = computed(() =>
+  props.plan.is_enrolled || (isSelfEnroll.value && props.scheduled)
+)
+const canOpen = computed(() => isScheduled.value)
 
 // Заявка уже отправлена и ещё не закрыта: серверный признак + локальное
 // состояние после успешной отправки в текущей сессии.
@@ -40,6 +53,13 @@ const statusBadge = computed<{ label: string, icon: string, class: string } | nu
     return {
       label: 'Вы записаны',
       icon: 'i-lucide-check-circle',
+      class: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+    }
+  }
+  if (isSelfEnroll.value && props.scheduled) {
+    return {
+      label: 'В расписании',
+      icon: 'i-lucide-calendar-check',
       class: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
     }
   }
@@ -104,6 +124,11 @@ function onEnrollClick(ev: MouseEvent): void {
   emit('enroll', props.plan)
 }
 
+function onSelfEnrollClick(ev: MouseEvent): void {
+  ev.stopPropagation()
+  emit('self-enroll', props.plan)
+}
+
 function onCardKeydown(ev: KeyboardEvent): void {
   if (!canOpen.value) return
   if (ev.key === 'Enter' || ev.key === ' ') {
@@ -142,6 +167,15 @@ function onCardKeydown(ev: KeyboardEvent): void {
         </span>
 
         <span
+          v-if="plan.platform"
+          class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium font-sans bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300"
+          title="Платформенный курс"
+        >
+          <UIcon name="i-lucide-globe" class="w-3 h-3" />
+          Платформенный
+        </span>
+
+        <span
           v-if="plan.weight != null"
           class="inline-flex items-center gap-1 font-sans"
           title="Вес раздела таксономии"
@@ -167,6 +201,7 @@ function onCardKeydown(ev: KeyboardEvent): void {
         </span>
 
         <span
+          v-if="plan.date_from"
           class="ml-auto inline-flex items-center gap-1 font-sans"
           title="Дата начала плана"
         >
@@ -255,7 +290,17 @@ function onCardKeydown(ev: KeyboardEvent): void {
         </div>
 
         <UButton
-          v-if="!plan.is_enrolled && !requestSent"
+          v-if="isSelfEnroll && !isScheduled"
+          class="ml-auto"
+          size="xs"
+          color="primary"
+          variant="solid"
+          icon="i-lucide-calendar-plus"
+          label="Добавить в расписание"
+          @click.stop="onSelfEnrollClick"
+        />
+        <UButton
+          v-else-if="!isScheduled && !requestSent"
           class="ml-auto"
           size="xs"
           color="primary"

@@ -125,6 +125,12 @@ function clearSearch() {
   searchInput.value = ''
 }
 
+/** Уведомление с отчётом о пересечениях расписания (ScheduleNotification). */
+function isScheduleConflictsReport(item: NotificationItem): boolean {
+  return item.data?.type === 'ScheduleConflictsReport'
+    || item.type === 'ScheduleConflictsReport'
+}
+
 /** Прочитанные на клиенте, но ещё не отправленные на сервер id. */
 const pendingReadIds = new Set<string>()
 let readSyncInFlight = false
@@ -268,6 +274,13 @@ onBeforeUnmount(() => {
               <!-- Ученик получил отметку (studentGradedLearn) — отдельный шаблон -->
               <CabinetNotificationTypesStudentGradedLearn
                 v-else-if="item.type === 'studentGradedLearn'"
+                :item="item"
+                @read="onRead"
+              />
+
+              <!-- Пересечения в расписании (ScheduleConflictsReport) — отдельный шаблон -->
+              <CabinetNotificationTypesScheduleConflictsReport
+                v-else-if="isScheduleConflictsReport(item)"
                 :item="item"
                 @read="onRead"
               />

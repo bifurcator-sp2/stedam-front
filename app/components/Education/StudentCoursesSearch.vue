@@ -246,7 +246,8 @@ let enrollSeq = 0
 const requestedPlanIds = ref<Set<number>>(new Set())
 
 function isRequested(plan: CoursePlanItem): boolean {
-  return Boolean(plan.has_pending_request || requestedPlanIds.value.has(plan.plane_schedule_id))
+  const id = plan.plane_schedule_id
+  return Boolean(plan.has_pending_request || (id != null && requestedPlanIds.value.has(id)))
 }
 
 function markRequested(planeScheduleId: number) {
@@ -271,6 +272,9 @@ const enrollFormTitle = computed(() => String(enrollForm.value?.title?.value ?? 
 const enrollFormText = computed(() => String(enrollForm.value?.text?.value ?? ''))
 
 function openEnrollRequest(plan: CoursePlanItem) {
+  // Платформенный курс без плана добавляется в личное расписание
+  // (self-enroll), а не заявкой на экземпляр публичного плана.
+  if (plan.plane_schedule_id == null) return
   if (plan.is_enrolled || plan.has_pending_request || isRequested(plan)) return
   enrollPlan.value = plan
   enrollForm.value = null
@@ -280,6 +284,9 @@ function openEnrollRequest(plan: CoursePlanItem) {
 }
 
 async function loadEnrollForm(plan: CoursePlanItem): Promise<void> {
+  const planeScheduleId = plan.plane_schedule_id
+  if (planeScheduleId == null) return
+
   const seq = ++enrollSeq
   enrollFormLoading.value = true
   enrollForm.value = null
@@ -289,7 +296,7 @@ async function loadEnrollForm(plan: CoursePlanItem): Promise<void> {
     const data = await api.get<RequestActionForm & RequestActionErrorResponse>('/request-action/form', {
       params: {
         action: 'StudentToPlaneSchedule',
-        plane_schedule_id: plan.plane_schedule_id
+        plane_schedule_id: planeScheduleId
       },
       silent: true,
       refresh: true
@@ -300,7 +307,7 @@ async function loadEnrollForm(plan: CoursePlanItem): Promise<void> {
     const errorText = data?.error || data?.message
     if (typeof errorText === 'string' && errorText) {
       if (data.code === 'REQUESTED_ACTION_ALREADY_EXISTS') {
-        markRequested(plan.plane_schedule_id)
+        markRequested(planeScheduleId)
       }
       enrollFormError.value = { text: errorText, user: data.user }
       return
@@ -316,7 +323,7 @@ async function loadEnrollForm(plan: CoursePlanItem): Promise<void> {
     }
     const data = err.data ?? {}
 
-    if (status === 409) markRequested(plan.plane_schedule_id)
+    if (status === 409) markRequested(planeScheduleId)
 
     enrollFormError.value = {
       text: status === 409
@@ -340,17 +347,18 @@ watch(enrollOpen, (open) => {
 
 async function submitEnroll(close: () => void) {
   const plan = enrollPlan.value
-  if (!plan || enrolling.value || !enrollForm.value) return
+  const planeScheduleId = plan?.plane_schedule_id
+  if (!plan || planeScheduleId == null || enrolling.value || !enrollForm.value) return
 
   enrolling.value = true
   try {
     await api.post('/request-action/request', {
       action: 'StudentToPlaneSchedule',
-      plane_schedule_id: plan.plane_schedule_id,
+      plane_schedule_id: planeScheduleId,
       approve: true
     })
 
-    markRequested(plan.plane_schedule_id)
+    markRequested(planeScheduleId)
 
     toast.add({
       title: 'Заявка отправлена',
@@ -360,12 +368,37 @@ async function submitEnroll(close: () => void) {
     })
     close()
   } catch (error: unknown) {
-    if (errorStatus(error) === 409) markRequested(plan.plane_schedule_id)
+    if (errorStatus(error) === 409) markRequested(planeScheduleId)
     // Остальные ошибки уже показаны тостом внутри useApi.
   } finally {
     enrolling.value = false
   }
 }
+
+// ==================== Добавление платформенного курса в личное расписание ====================
+
+const selfEnrollOpen = ref(false)
+const selfEnrollPlan = ref<CoursePlanItem | null>(null)
+// Курсы, добавленные в личное расписание в текущей сессии: статус
+// показываем сразу, не дожидаясь обновления списка.
+const scheduledCourseIds = ref<Set<number>>(new Set())
+
+function openSelfEnroll(plan: CoursePlanItem) {
+  if (!plan.platform || plan.plane_schedule_id != null) return
+  selfEnrollPlan.value = plan
+  selfEnrollOpen.value = true
+}
+
+function onSelfEnrolled(plan: CoursePlanItem) {
+  const next = new Set(scheduledCourseIds.value)
+  next.add(plan.course_id)
+  scheduledCourseIds.value = next
+  void refresh()
+}
+
+watch(selfEnrollOpen, (open) => {
+  if (!open) selfEnrollPlan.value = null
+})
 </script>
 
 <template>
@@ -446,13 +479,15 @@ async function submitEnroll(close: () => void) {
         <ul class="flex flex-col gap-2">
           <li
             v-for="c in courses"
-            :key="c.plane_schedule_id"
+            :key="c.plane_schedule_id ?? `course-${c.course_id}`"
           >
             <EducationCoursePlanElement
               :plan="c"
               :request-pending="isRequested(c)"
+              :scheduled="scheduledCourseIds.has(c.course_id)"
               @open="onCoursePress"
               @enroll="openEnrollRequest"
+              @self-enroll="openSelfEnroll"
               @open-taxonomy="onOpenTaxonomy"
             />
           </li>
@@ -566,5 +601,12 @@ async function submitEnroll(close: () => void) {
         </div>
       </template>
     </UModal>
+
+    <!-- === Добавление платформенного курса в личное расписание === -->
+    <EducationCourseSelfEnrollModal
+      v-model:open="selfEnrollOpen"
+      :plan="selfEnrollPlan"
+      @created="onSelfEnrolled"
+    />
   </div>
 </template>

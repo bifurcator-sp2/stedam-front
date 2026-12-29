@@ -167,6 +167,15 @@ function formatDate(iso: string | null): string {
             </span>
 
             <span
+              v-if="course.platform"
+              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium font-sans bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300"
+              title="Платформенный курс"
+            >
+              <UIcon name="i-lucide-globe" class="w-3 h-3" />
+              Платформенный
+            </span>
+
+            <span
               class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium font-sans"
               :class="course.published
                 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'

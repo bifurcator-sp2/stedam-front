@@ -39,6 +39,8 @@ export interface CourseListItem {
   tax_id: number | null
   lessons_count: number | null
   published: boolean
+  /** Платформенный курс: ученик может добавить его в расписание личного домена. */
+  platform: boolean
   updated_at: string | null
 }
 
@@ -76,12 +78,15 @@ export interface CoursePlanBreadcrumb {
  * поэтому уникальный ключ — plane_schedule_id (он же id).
  */
 export interface CoursePlanItem {
-  id: number
-  plane_schedule_id: number
+  /** id экземпляра плана; null — платформенный курс без публичного плана. */
+  id: number | null
+  /** id экземпляра плана; null — платформенный курс без публичного плана. */
+  plane_schedule_id: number | null
   course_id: number
   title: string
   description: string
-  date_from: string
+  /** Дата начала плана; null — платформенный курс без публичного плана. */
+  date_from: string | null
   teacher_id: number | null
   teacher: CoursePlanTeacher | null
   lessons_count: number | null
@@ -92,6 +97,8 @@ export interface CoursePlanItem {
   was_enrolled: boolean
   /** Есть активная заявка StudentToPlaneSchedule на этот plane_schedule_id. */
   has_pending_request: boolean
+  /** Платформенный курс (если бэкенд отдаёт признак в каталоге). */
+  platform?: boolean
 }
 
 export interface CoursePlansPage {

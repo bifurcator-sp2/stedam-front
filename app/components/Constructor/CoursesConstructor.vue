@@ -46,6 +46,7 @@ interface CourseDetail {
   time_gap_multipler: number
   tax_id: number | null
   published: boolean
+  platform: boolean
   updated_at: string | null
   themes: unknown[]
   can?: {
@@ -53,6 +54,7 @@ interface CourseDetail {
     delete: boolean
     assign: boolean
     see_progress: boolean
+    manage_platform: boolean
   }
 }
 
@@ -152,13 +154,15 @@ interface CourseForm {
   description: string
   threshold_multipler: number
   time_gap_multipler: number
+  platform: boolean
 }
 
 const form = reactive<CourseForm>({
   title: '',
   description: '',
   threshold_multipler: 1.0,
-  time_gap_multipler: TIME_GAP_DEFAULT
+  time_gap_multipler: TIME_GAP_DEFAULT,
+  platform: false
 })
 
 const snapshot = ref<CourseForm>({ ...form })
@@ -172,6 +176,7 @@ watch(course, (c) => {
   form.description = c.description ?? ''
   form.threshold_multipler = c.threshold_multipler ?? 1.0
   form.time_gap_multipler = c.time_gap_multipler ?? TIME_GAP_DEFAULT
+  form.platform = c.platform === true
   published.value = c.published === true
   snapshot.value = { ...form }
 }, { immediate: true })
@@ -181,16 +186,33 @@ const isReadOnly = computed(() => published.value)
 
 const canEdit = computed(() => course.value?.can?.edit !== false && !isReadOnly.value)
 
-// Изменения шапки формы (без тем: их состав считается отдельно, см. themesDirty).
-const headerDirty = computed(() =>
+// Метку platform меняют только admin / роль platform (can.manage_platform),
+// в том числе у чужого и у опубликованного курса.
+const canManagePlatform = computed(() => course.value?.can?.manage_platform === true)
+
+// Изменения содержимого шапки (без тем и без привилегированной метки platform).
+const contentDirty = computed(() =>
   form.title !== snapshot.value.title
   || form.description !== snapshot.value.description
   || form.threshold_multipler !== snapshot.value.threshold_multipler
   || form.time_gap_multipler !== snapshot.value.time_gap_multipler
 )
 
+const platformDirty = computed(() => form.platform !== snapshot.value.platform)
+
+// Изменения шапки формы (без тем: их состав считается отдельно, см. themesDirty).
+const headerDirty = computed(() => contentDirty.value || platformDirty.value)
+
 // Любое изменение курса — шапка или темы — разблокирует сохранение.
 const isDirty = computed(() => headerDirty.value || themesDirty.value)
+
+// Сохранять можно содержимое (при праве редактирования) либо одну метку
+// platform (при can.manage_platform), даже если курс опубликован.
+const canSave = computed(() =>
+  courseId.value !== null
+  && isDirty.value
+  && (canEdit.value || (canManagePlatform.value && platformDirty.value))
+)
 
 // ==================== Валидация ====================
 
@@ -250,10 +272,12 @@ interface SaveOptions {
 async function saveCourse(options: SaveOptions = {}): Promise<boolean> {
   if (saving.value || courseId.value === null) return false
 
-  // Валидация нужна только для полей, которые реально отправляются.
-  const validateAll = options.full === true || headerDirty.value
+  // Валидация нужна только для полей содержимого, которые реально отправляются.
+  // Метка platform не является содержимым курса и не должна блокироваться
+  // валидацией шапки (например, у чужого курса с пустым описанием).
+  const validateContent = options.full === true || contentDirty.value
 
-  if (validateAll && validationHint.value) {
+  if (validateContent && validationHint.value) {
     toast.add({
       title: 'Проверьте форму',
       description: validationHint.value,
@@ -278,6 +302,9 @@ async function saveCourse(options: SaveOptions = {}): Promise<boolean> {
       payload.time_gap_multipler = form.time_gap_multipler
       payload.published = published.value
       payload.themes = buildThemesPayload()
+      if (canManagePlatform.value && platformDirty.value) {
+        payload.platform = form.platform
+      }
     } else {
       // Частичное сохранение: только изменённые поля.
       if (form.title !== snapshot.value.title) payload.title = form.title.trim()
@@ -287,6 +314,9 @@ async function saveCourse(options: SaveOptions = {}): Promise<boolean> {
       }
       if (form.time_gap_multipler !== snapshot.value.time_gap_multipler) {
         payload.time_gap_multipler = form.time_gap_multipler
+      }
+      if (canManagePlatform.value && platformDirty.value) {
+        payload.platform = form.platform
       }
       if (published.value !== wasPublished) payload.published = published.value
       if (themesDirty.value) payload.themes = buildThemesPayload()
@@ -350,6 +380,7 @@ function resetForm() {
   form.description = snapshot.value.description
   form.threshold_multipler = snapshot.value.threshold_multipler
   form.time_gap_multipler = snapshot.value.time_gap_multipler
+  form.platform = snapshot.value.platform
 }
 
 // ==================== Статус публикации ====================
@@ -1510,7 +1541,7 @@ async function onThemeDividerDrop(index: number) {
 
             <!-- Ошибки валидации -->
             <div
-              v-if="validationHint && (isDirty || titleError || descriptionError || thresholdError || timeGapError)"
+              v-if="validationHint && contentDirty"
               class="mt-2 flex flex-col gap-1 text-[11px] text-error"
             >
               <p v-if="titleError">{{ titleError }}</p>
@@ -1519,27 +1550,43 @@ async function onThemeDividerDrop(index: number) {
               <p v-if="timeGapError">{{ timeGapError }}</p>
             </div>
 
-            <div class="mt-4 flex items-center justify-end gap-2">
-              <UButton
-                size="sm"
-                color="neutral"
-                variant="ghost"
-                :disabled="!isDirty || saving"
-                @click="resetForm"
+            <div class="mt-4 flex items-center gap-2">
+              <div
+                v-if="canManagePlatform"
+                class="flex items-center gap-2"
+                :class="saving ? 'pointer-events-none opacity-70' : ''"
+                title="Ученик может добавить курс в расписание личного домена"
               >
-                Сбросить
-              </UButton>
-              <UButton
-                icon="i-lucide-check"
-                size="sm"
-                color="primary"
-                variant="solid"
-                :loading="saving"
-                :disabled="!canEdit || !isDirty || saving"
-                @click="saveCourse()"
-              >
-                Сохранить
-              </UButton>
+                <USwitch
+                  v-model="form.platform"
+                  size="xs"
+                />
+                <span class="text-[11px] font-medium text-muted">
+                  Платформенный курс
+                </span>
+              </div>
+              <div class="ml-auto flex items-center gap-2">
+                <UButton
+                  size="sm"
+                  color="neutral"
+                  variant="ghost"
+                  :disabled="!isDirty || saving"
+                  @click="resetForm"
+                >
+                  Сбросить
+                </UButton>
+                <UButton
+                  icon="i-lucide-check"
+                  size="sm"
+                  color="primary"
+                  variant="solid"
+                  :loading="saving"
+                  :disabled="!canSave || saving"
+                  @click="saveCourse()"
+                >
+                  Сохранить
+                </UButton>
+              </div>
             </div>
           </div>
         </LoadingOverlay>

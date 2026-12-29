@@ -471,14 +471,23 @@ function updateDescription(v: string) {
 
 // ==================== Тип урока ====================
 
-const typeOptions = computed(() =>
-  props.lessonTypes.map(t => ({
-    label: t.title,
-    value: t.code,
-    description: t.description ?? undefined,
-    color: t.color ?? null,
-  })),
-)
+const typeOptions = computed(() => {
+  // Справочник может вернуть несколько типов с одним code (например, class_work).
+  // Значение селекта — code, поэтому дубли давали бы два выбранных пункта.
+  const seen = new Set<string>()
+  return props.lessonTypes
+    .filter((t) => {
+      if (seen.has(t.code)) return false
+      seen.add(t.code)
+      return true
+    })
+    .map(t => ({
+      label: t.title,
+      value: t.code,
+      description: t.description ?? undefined,
+      color: t.color ?? null,
+    }))
+})
 
 const currentType = computed(() => props.lessonTypes.find(t => t.code === lesson.value.type) ?? null)
 
