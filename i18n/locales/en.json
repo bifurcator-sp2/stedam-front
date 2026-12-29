@@ -191,6 +191,12 @@
     },
     "help": {
       "direction": "Changes the layout of menus, icons, and text to fit your hand"
+    },
+    "interface": {
+      "global_search_on_desktops": "Global search on desktop",
+      "global_search_on_desktops_help": "Shared search in the header on desktop. On tablets and phones search is always global.",
+      "save_error": "Could not save interface settings",
+      "saved": "Interface settings saved"
     }
   },
   "roles": {
@@ -256,5 +262,9 @@
       "email": "info{'@'}stedam.ru"
     },
     "last_updated": "Last updated:"
+  },
+  "courseDoneCelebration": {
+    "title": "Course completed!",
+    "subtitle": "Great job! Keep it up"
   }
 }

@@ -50,6 +50,7 @@ export interface UserData {
     name: string
   } | null
   settings: {
+    use_global_search_on_desktops?: boolean
     ink?: {
       penSize: number
       eraserSize: number

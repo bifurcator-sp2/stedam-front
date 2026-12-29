@@ -87,5 +87,8 @@ const toaster = { position: 'top-center' }
         />
       </ClientOnly>
       <CookieBanner/>
+
+      <!-- Праздничная анимация «Курс пройден» (push/уведомление CourseDone) -->
+      <EducationCourseDoneCelebration />
   </UApp>
 </template>

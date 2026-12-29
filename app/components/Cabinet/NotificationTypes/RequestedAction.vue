@@ -8,12 +8,10 @@ import RequestedActionDone from '~/components/Cabinet/NotificationTypes/Requeste
 
 const props = defineProps<{
   item: RequestedActionNotificationItem
-  actionTypes: Record<string, string>
 }>()
 
 const emit = defineEmits<{
   decided: [id: string]
-  read: [id: string]
 }>()
 
 const phase = computed(() => (
@@ -25,39 +23,27 @@ const phase = computed(() => (
   <RequestedActionRequest
     v-if="phase === 'request'"
     :item="item"
-    :action-types="actionTypes"
     @decided="emit('decided', $event)"
-    @read="emit('read', $event)"
   />
   <RequestedActionApproved
     v-else-if="phase === 'approved'"
     :item="item"
-    :action-types="actionTypes"
-    @read="emit('read', $event)"
   />
   <RequestedActionRejected
     v-else-if="phase === 'rejected'"
     :item="item"
-    :action-types="actionTypes"
-    @read="emit('read', $event)"
   />
   <RequestedActionDone
     v-else-if="phase === 'done'"
     :item="item"
-    :action-types="actionTypes"
-    @read="emit('read', $event)"
   />
   <RequestedActionError
     v-else-if="phase === 'error'"
     :item="item"
-    :action-types="actionTypes"
-    @read="emit('read', $event)"
   />
   <RequestedActionRequest
     v-else
     :item="item"
-    :action-types="actionTypes"
     @decided="emit('decided', $event)"
-    @read="emit('read', $event)"
   />
 </template>

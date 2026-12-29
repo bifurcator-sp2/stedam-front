@@ -18,6 +18,7 @@ export default defineNuxtPlugin(() => {
   const { syncOnLogin, refreshState } = useBrowserPush()
   const { refreshAfterPush } = useNotifications()
   const learnApi = useLearnApi()
+  const { handleCourseDonePush } = useCourseDoneCelebration()
 
   // Плагин выполняется один раз при старте SPA, а вход может произойти
   // позже без перезагрузки — поэтому реагируем на появление пользователя.
@@ -68,6 +69,16 @@ export default defineNuxtPlugin(() => {
         if (Number.isFinite(learnId) && learnId > 0) {
           learnApi.notifyLearnActivity(learnId, isDone)
         }
+        return
+      }
+
+      // Завершение курса (spec §2.11): если вкладка активна — сразу показываем
+      // полноэкранную праздничную анимацию. Если вкладка в фоне — анимация
+      // откроется позже, когда уведомление CourseDone станет прочитанным
+      // (см. MyNotifications.vue и useCourseDoneCelebration).
+      if (type === 'CourseDone') {
+        void refreshAfterPush()
+        handleCourseDonePush(payload)
         return
       }
 

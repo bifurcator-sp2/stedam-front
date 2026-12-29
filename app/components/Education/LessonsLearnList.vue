@@ -69,13 +69,11 @@ function openLesson(id: number) {
   router.push({ path: '/learn/'+String(id) })
 }
 
-// ==================== UPagination: to ====================
+// ==================== Пагинация ====================
 
-function pageTo(page: number) {
-  return {
-    path: route.path,
-    query: { ...route.query, page: String(page) },
-  }
+function goToPage(page: number) {
+  if (page < 1) return
+  currentPage.value = page
 }
 </script>
 
@@ -134,19 +132,12 @@ function pageTo(page: number) {
       </ul>
 
       <!-- === Пагинация === -->
-      <div
-        v-if="meta && meta.last_page > 1"
-        class="flex justify-center pt-2"
-      >
-        <UPagination
-          v-model:page="currentPage"
-          :total="meta.total"
-          :items-per-page="meta.per_page"
-          :sibling-count="1"
-          show-edges
-          :to="pageTo"
-        />
-      </div>
+      <AppPagination
+        :page="currentPage"
+        :per-page="PER_PAGE"
+        :meta="meta"
+        @update:page="goToPage"
+      />
     </template>
   </div>
 </template>

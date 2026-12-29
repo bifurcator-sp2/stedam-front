@@ -35,10 +35,36 @@ interface InkSettings {
 }
 
 const { t } = useI18n()
-const { hasRole } = useAuth()
+const { hasRole, direction: authDirection } = useAuth()
 
 // Глобальный стор профиля
 const { userData, saveUserData } = useProfile()
+
+// Направление интерфейса берём из профиля, а до его загрузки — из auth.
+const direction = ref<'ltr' | 'rtl'>(userData.value?.direction ?? authDirection.value ?? 'ltr')
+// Глобальный поиск на десктопе включён по умолчанию (см. спеку settings).
+const globalSearchOnDesktops = ref<boolean>(
+  userData.value?.settings?.use_global_search_on_desktops ?? true,
+)
+
+watch(
+  () => [userData.value?.direction, authDirection.value] as const,
+  ([profileDirection, authDir]) => {
+    direction.value = profileDirection ?? authDir ?? 'ltr'
+  },
+)
+
+watch(
+  () => userData.value?.settings?.use_global_search_on_desktops,
+  (value) => {
+    globalSearchOnDesktops.value = value ?? true
+  },
+)
+
+const directionOptions = computed(() => [
+  { label: t('profile.direction.ltr'), value: 'ltr' },
+  { label: t('profile.direction.rtl'), value: 'rtl' },
+])
 
 // Подпись текущей сборки фронта: версия из version.json и дата в ISO 8601.
 const buildInfo = useFrontendBuild()
@@ -183,7 +209,60 @@ function normalizePenSettings() {
 }
 
 const loading = ref(false)
+const savingDirection = ref(false)
+const savingGlobalSearch = ref(false)
 const toast = useToast()
+
+async function onDirectionChange(value: unknown) {
+  if (value !== 'ltr' && value !== 'rtl') return
+  if (savingDirection.value || value === direction.value) return
+
+  const previous = direction.value
+  direction.value = value
+  savingDirection.value = true
+  try {
+    await saveUserData({ direction: value })
+    toast.add({ title: t('profile.interface.saved'), color: 'success' })
+  } catch (e: any) {
+    direction.value = previous
+    toast.add({
+      title: t('profile.interface.save_error'),
+      description: e?.data?.message ?? t('profile.messages.unknown_error'),
+      color: 'error',
+    })
+  } finally {
+    savingDirection.value = false
+  }
+}
+
+async function onGlobalSearchOnDesktopsChange(value: unknown) {
+  if (typeof value !== 'boolean') return
+  if (savingGlobalSearch.value || value === globalSearchOnDesktops.value) return
+
+  const previous = globalSearchOnDesktops.value
+  globalSearchOnDesktops.value = value
+  savingGlobalSearch.value = true
+  try {
+    // settings сохраняется целиком — не теряем ink и остальные ключи.
+    const currentSettings = userData.value?.settings ?? {}
+    await saveUserData({
+      settings: {
+        ...currentSettings,
+        use_global_search_on_desktops: value,
+      },
+    })
+    toast.add({ title: t('profile.interface.saved'), color: 'success' })
+  } catch (e: any) {
+    globalSearchOnDesktops.value = previous
+    toast.add({
+      title: t('profile.interface.save_error'),
+      description: e?.data?.message ?? t('profile.messages.unknown_error'),
+      color: 'error',
+    })
+  } finally {
+    savingGlobalSearch.value = false
+  }
+}
 
 async function onSubmit() {
   loading.value = true
@@ -196,7 +275,12 @@ async function onSubmit() {
     await saveUserData({
       // Нормализованный state (normalizePenSettings выше), а не сырые данные:
       // так в профиль не уедут focal > 2R/NaN из старых данных.
-      settings: state.settings,
+      // Остальные ключи settings сохраняем, чтобы не потерять новые настройки.
+      settings: {
+        ...(userData.value?.settings ?? {}),
+        ...state.settings,
+        use_global_search_on_desktops: globalSearchOnDesktops.value,
+      },
     })
 
     toast.add({ title: t('profile.messages.saved'), color: 'success' })
@@ -233,12 +317,40 @@ async function onSubmit() {
           </div>
           <UColorModeButton />
         </div>
-        <div class="flex items-center justify-between gap-4 pt-3">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <div class="text-sm font-medium text-highlighted">Язык</div>
             <div class="text-xs text-muted">Язык интерфейса</div>
           </div>
           <LocaleSwitcher />
+        </div>
+        <div class="flex flex-col gap-3 py-3">
+          <div>
+            <div class="text-sm font-medium text-highlighted">{{ t('profile.fields.direction') }}</div>
+            <div class="text-xs text-muted">{{ t('profile.help.direction') }}</div>
+          </div>
+          <URadioGroup
+            :model-value="direction"
+            :items="directionOptions"
+            orientation="horizontal"
+            :disabled="savingDirection"
+            @update:model-value="onDirectionChange"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <div>
+            <div class="text-sm font-medium text-highlighted">
+              {{ t('profile.interface.global_search_on_desktops') }}
+            </div>
+            <div class="text-xs text-muted">
+              {{ t('profile.interface.global_search_on_desktops_help') }}
+            </div>
+          </div>
+          <USwitch
+            :model-value="globalSearchOnDesktops"
+            :loading="savingGlobalSearch"
+            @update:model-value="onGlobalSearchOnDesktopsChange"
+          />
         </div>
       </div>
     </UCard>

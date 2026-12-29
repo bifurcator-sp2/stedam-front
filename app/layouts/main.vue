@@ -2,7 +2,12 @@
 const route = useRoute()
 const title = computed(() => (route.meta.title as string) ?? 'Заголовок панели')
 
+// Реестр глобального поиска: GlobalSearch и страничные поиски общаются через него.
+provideGlobalSearch()
+
 const { direction } = useAuth()
+// Настройка из user_data.settings; по умолчанию включена.
+const { userData } = useProfile()
 
 // Состояние сайдбара: 'expanded' | 'icons' | 'hidden'
 type SidebarState = 'expanded' | 'icons' | 'hidden'
@@ -11,6 +16,13 @@ type SidebarState = 'expanded' | 'icons' | 'hidden'
 // Телефон — < 768px, планшет — 768…1023.98px, десктоп — ≥ 1024px.
 const isPhone = useMediaQuery('(max-width: 767.98px)')
 const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023.98px)')
+
+// Глобальный поиск в шапке: на планшетах и телефонах он работает всегда,
+// на десктопе — только если пользователь не отключил его в настройках.
+const isDesktop = computed(() => !isPhone.value && !isTablet.value)
+const showGlobalSearch = computed(() =>
+  !isDesktop.value || (userData.value?.settings?.use_global_search_on_desktops ?? true)
+)
 
 /**
  * Состояние панели по умолчанию для текущего устройства:
@@ -252,9 +264,9 @@ onBeforeUnmount(() => {
         class="sticky top-0 z-10 h-16 px-4 sm:px-6 flex items-center justify-between gap-2
                bg-default/80 backdrop-blur border-b border-default"
       >
-        <!-- Телефон: логотип в самом начале панели (открывает меню), затем заголовок -->
+        <!-- Телефон: логотип в самом начале панели (открывает меню), затем заголовок и поиск -->
         <template v-if="isPhone">
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
             <button
               type="button"
               class="flex items-center justify-center shrink-0 p-1 -ms-1 rounded-md
@@ -268,6 +280,8 @@ onBeforeUnmount(() => {
             </button>
 
             <span class="text-lg font-semibold text-highlighted truncate">{{ title }}</span>
+
+            <GlobalSearch v-if="showGlobalSearch" />
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
@@ -276,7 +290,7 @@ onBeforeUnmount(() => {
         </template>
 
         <template v-else>
-          <div class="flex items-center gap-2 min-w-0">
+          <div class="flex items-center gap-2 min-w-0 flex-1">
             <!-- При скрытой панели логотип перед заголовком разворачивает её -->
             <button
               v-if="isHidden"
@@ -290,6 +304,8 @@ onBeforeUnmount(() => {
 
             <!-- Заголовок — просто текст, не ссылка и не кнопка -->
             <span class="text-lg font-semibold text-highlighted truncate">{{ title }}</span>
+
+            <GlobalSearch v-if="showGlobalSearch" />
           </div>
 
           <div class="flex items-center gap-2 shrink-0">

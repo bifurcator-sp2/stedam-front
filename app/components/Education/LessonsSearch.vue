@@ -49,6 +49,12 @@ function getSearchFromQuery(): string {
 
 const currentSearch = computed<string>(() => getSearchFromQuery())
 
+// Если в layout есть GlobalSearch — локальный инпут скрывается,
+// а поиск идёт через глобальный (плейсхолдер передаём ему).
+const { active: globalSearchActive } = useGlobalSearchRegistration({
+  placeholder: 'Поиск по урокам (от 3-х букв)...'
+})
+
 const PER_PAGE = 20
 const currentPage = computed<number>({
   get() {
@@ -234,8 +240,11 @@ function goToPage(page: number) {
       </div>
     </div>
 
-    <!-- === Поиск === -->
-    <div class="relative mb-2">
+    <!-- === Поиск (локальный скрыт, если есть GlobalSearch) === -->
+    <div
+      v-if="!globalSearchActive"
+      class="relative mb-2"
+    >
       <UIcon
         name="i-lucide-search"
         class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -283,33 +292,13 @@ function goToPage(page: number) {
           </li>
         </ul>
 
-        <!-- === Простая пагинация === -->
-        <div class="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
-          <UButton
-            icon="i-lucide-chevron-left"
-            color="neutral"
-            variant="outline"
-            :disabled="currentPage <= 1"
-            @click="goToPage(currentPage - 1)"
-          >
-            Назад
-          </UButton>
-
-          <span class="text-xs font-medium text-slate-500 font-mono">
-            Страница {{ meta?.current_page || 1 }}
-          </span>
-
-          <UButton
-            icon="i-lucide-chevron-right"
-            trailing
-            color="neutral"
-            variant="outline"
-            :disabled="!meta?.has_more_pages"
-            @click="goToPage(currentPage + 1)"
-          >
-            Вперед
-          </UButton>
-        </div>
+        <!-- === Пагинация === -->
+        <AppPagination
+          :page="currentPage"
+          :per-page="PER_PAGE"
+          :meta="meta"
+          @update:page="goToPage"
+        />
       </div>
     </LoadingOverlay>
 

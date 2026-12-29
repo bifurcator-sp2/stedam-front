@@ -3,11 +3,6 @@ import type { RequestedActionNotificationItem } from '~/types/notification'
 
 const props = defineProps<{
   item: RequestedActionNotificationItem
-  actionTypes?: Record<string, string>
-}>()
-
-const emit = defineEmits<{
-  read: [id: string]
 }>()
 
 const status = computed(() => (
@@ -22,12 +17,7 @@ const decision = computed(() => (
 </script>
 
 <template>
-  <CabinetNotificationTypesRequestedActionMessage
-    :item="item"
-    :action-types="actionTypes"
-    tone="success"
-    @read="emit('read', $event)"
-  >
+  <CabinetNotificationTypesRequestedActionMessage :item="item">
     <div
       v-if="status === 'done'"
       class="mt-3"

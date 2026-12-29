@@ -44,6 +44,12 @@ function queryArray(key: string): string[] {
 
 const currentSearch = computed<string>(() => queryValue('search') || '')
 
+// Если в layout есть GlobalSearch — локальный инпут скрывается,
+// а поиск идёт через глобальный (плейсхолдер передаём ему).
+const { active: globalSearchActive } = useGlobalSearchRegistration({
+  placeholder: 'Поиск по ученику или уроку (от 3-х букв)...'
+})
+
 const currentStatuses = computed<LearnStatus[]>(() =>
   queryArray('status').filter((s): s is LearnStatus =>
     STATUS_OPTIONS.some(opt => opt.value === s),
@@ -391,8 +397,11 @@ function openLearn(learn: LearnResource) {
 <template>
   <div class="flex flex-col gap-2 p-2 max-w-3xl mx-auto w-full">
 
-    <!-- === Поиск (как в LessonsSearch) === -->
-    <div class="relative mb-2">
+    <!-- === Поиск (локальный скрыт, если есть GlobalSearch) === -->
+    <div
+      v-if="!globalSearchActive"
+      class="relative mb-2"
+    >
       <UIcon
         name="i-lucide-search"
         class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -558,32 +567,12 @@ function openLearn(learn: LearnResource) {
         </ul>
 
         <!-- === Пагинация === -->
-        <div class="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
-          <UButton
-            icon="i-lucide-chevron-left"
-            color="neutral"
-            variant="outline"
-            :disabled="currentPage <= 1"
-            @click="goToPage(currentPage - 1)"
-          >
-            Назад
-          </UButton>
-
-          <span class="text-xs font-medium text-slate-500 font-mono">
-            Страница {{ meta?.current_page || 1 }}<template v-if="meta?.last_page"> / {{ meta.last_page }}</template>
-          </span>
-
-          <UButton
-            icon="i-lucide-chevron-right"
-            trailing
-            color="neutral"
-            variant="outline"
-            :disabled="!meta?.has_more_pages"
-            @click="goToPage(currentPage + 1)"
-          >
-            Вперёд
-          </UButton>
-        </div>
+        <AppPagination
+          :page="currentPage"
+          :per-page="PER_PAGE"
+          :meta="meta"
+          @update:page="goToPage"
+        />
       </div>
     </LoadingOverlay>
 

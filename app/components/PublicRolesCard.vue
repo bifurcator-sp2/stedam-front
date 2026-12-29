@@ -15,8 +15,9 @@ function handleRoleClick(roleName: string) {
 
 <template>
   <UCard
-    v-if="roleLinks.length > 0"
+    v-if="roleLinks.length > 1"
     variant="subtle"
+    :ui="{ root: 'bg-transparent ring-0' }"
   >
     <template #header>
       <div class="flex items-center gap-3">

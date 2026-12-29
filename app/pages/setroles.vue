@@ -2,7 +2,7 @@
 import type { FormError, FormSubmitEvent } from '#ui/types'
 
 definePageMeta({
-  layout: 'default',
+  layout: 'null',
   middleware: [
     function () {
       const { user, roles } = useAuth()
@@ -121,93 +121,100 @@ async function onSubmit() {
 </script>
 
 <template>
-  <UContainer>
-    <div class="min-h-screen flex items-center justify-center px-4 py-8">
-      <div class="flex flex-col items-center gap-4">
-        <AppLogo alt="Logo" class="w-32 h-32" />
+  <div class="flex flex-col items-center gap-4">
+    <AppLogo alt="Logo" class="w-32 h-32" />
 
-        <UCard
-          class="w-full"
-          :title="t('roles.page.title')"
-          :description="t('roles.page.description')"
+    <UCard
+      class="w-full"
+      :title="t('roles.page.title')"
+      :description="t('roles.page.description')"
+      :ui="{ header: 'text-center', root: 'ring-0 bg-transparent' }"
+    >
+      <LoadingOverlay :loading="loading">
+        <!-- Загрузка -->
+        <div v-if="pending" class="py-8 text-center text-muted">
+          {{ t('roles.loading') }}
+        </div>
+
+        <!-- Ошибка -->
+        <div v-else-if="error" class="py-8 text-center text-red-500">
+          {{ t('roles.error') }}
+        </div>
+
+        <!-- Форма -->
+        <UForm
+          v-else
+          :state="selected"
+          :validate="validate"
+          @submit="onSubmit"
         >
-          <LoadingOverlay :loading="loading">
-            <!-- Загрузка -->
-            <div v-if="pending" class="py-8 text-center text-muted">
-              {{ t('roles.loading') }}
-            </div>
-
-            <!-- Ошибка -->
-            <div v-else-if="error" class="py-8 text-center text-red-500">
-              {{ t('roles.error') }}
-            </div>
-
-            <!-- Форма -->
-            <UForm
-              v-else
-              :state="selected"
-              :validate="validate"
-              @submit="onSubmit"
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <UCard
+              v-for="role in roles"
+              :key="role.name"
+              variant="subtle"
+              class="w-full"
+              :ui="{ root: 'bg-transparent ring-0' }"
             >
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <UCard
-                  v-for="role in roles"
-                  :key="role.name"
-                  variant="subtle"
-                  class="w-full"
-                >
-                  <template #header>
-                    <div class="flex items-start gap-3">
-                      <UIcon
-                        :name="rolesIcons[role.name] ?? 'i-lucide-user'"
-                        class="w-6 h-6 text-primary shrink-0 mt-0.5"
-                      />
-                      <div>
-                        <h3 class="font-semibold text-highlighted">
-                          {{ roleTitle(role) }}
-                        </h3>
-                        <p class="text-sm text-muted">
-                          {{ role.description ?? '' }}
-                        </p>
-                      </div>
-                    </div>
-                  </template>
-
-                  <template #footer>
-                    <div class="flex justify-end">
-                      <USwitch
-                        v-model="selected[role.name]"
-                        size="xl"
-                        unchecked-icon="i-lucide-x"
-                        checked-icon="i-lucide-check"
-                        :label="t('roles.switchLabel', { role: roleTitle(role) })"
-                        :disabled="isRoleDisabled(role.name)"
-                      />
-                    </div>
-                  </template>
-                </UCard>
-              </div>
-
-              <div class="flex flex-col gap-3 pt-6">
-                <p class="text-sm text-muted text-center">
-                  {{ t('roles.selected', { selected: selectedCount, total: rolesCount }) }}
-                </p>
-                <div class="flex justify-center">
-                  <UButton
-                    type="submit"
-                    trailing-icon="i-lucide-arrow-right"
-                    size="md"
-                    :loading="loading"
-                    :disabled="selectedCount === 0"
-                  >
-                    {{ t('roles.submit') }}
-                  </UButton>
+              <template #header>
+                <div class="flex items-start gap-3">
+                  <UIcon
+                    :name="rolesIcons[role.name] ?? 'i-lucide-user'"
+                    class="w-6 h-6 text-primary shrink-0 mt-0.5"
+                  />
+                  <div>
+                    <h3 class="font-semibold text-highlighted">
+                      {{ roleTitle(role) }}
+                    </h3>
+                    <p class="text-sm text-muted">
+                      {{ role.description ?? '' }}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            </UForm>
-          </LoadingOverlay>
-        </UCard>
-      </div>
-    </div>
-  </UContainer>
+              </template>
+
+              <template #footer>
+                <div class="flex justify-start">
+                  <USwitch
+                    v-model="selected[role.name]"
+                    size="xl"
+                    unchecked-icon="i-lucide-x"
+                    checked-icon="i-lucide-check"
+                    :label="t('roles.switchLabel', { role: roleTitle(role) })"
+                    :disabled="isRoleDisabled(role.name)"
+                  />
+                </div>
+              </template>
+            </UCard>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-6">
+            <p class="text-sm text-muted text-center">
+              {{ t('roles.selected', { selected: selectedCount, total: rolesCount }) }}
+            </p>
+            <div class="flex justify-center">
+              <UButton
+                type="submit"
+                trailing-icon="i-lucide-arrow-right"
+                size="md"
+                :loading="loading"
+                :disabled="selectedCount === 0"
+              >
+                {{ t('roles.submit') }}
+              </UButton>
+            </div>
+          </div>
+        </UForm>
+      </LoadingOverlay>
+    </UCard>
+
+    <!-- Выход из аккаунта — в самом низу выбора ролей, как пункт бокового меню -->
+    <LogoutButton
+      variant="button"
+      button-variant="ghost"
+      color="neutral"
+      size="lg"
+      class="mt-2"
+    />
+  </div>
 </template>

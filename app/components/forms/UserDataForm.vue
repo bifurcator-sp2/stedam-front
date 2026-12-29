@@ -16,13 +16,11 @@ interface UserDataFormState {
   gender: 'male' | 'female' | undefined
   country_id: number | undefined
   city: CityOption | null
-  direction: 'ltr' | 'rtl'
 }
 
 const { t } = useI18n()
 const { countries, searchCities } = useUserDataApi()
 const { user: authUser } = useSanctumAuth<{ name?: string | null }>()
-const { direction: authDirection } = useAuth()
 
 // Глобальный стор профиля
 const { userData, saveUserData } = useProfile()
@@ -58,7 +56,6 @@ const state = reactive<UserDataFormState>({
   gender: userData.value?.gender ?? undefined,
   country_id: userData.value?.country_id ?? undefined,
   city: initialStateCity,
-  direction: userData.value?.direction ?? authDirection.value ?? 'ltr',
 })
 
 const selectedCountry = computed(() =>
@@ -68,11 +65,6 @@ const selectedCountry = computed(() =>
 const genderOptions = computed(() => [
   { label: t('profile.gender.male'), value: 'male' },
   { label: t('profile.gender.female'), value: 'female' },
-])
-
-const directionOptions = computed(() => [
-  { label: t('profile.direction.ltr'), value: 'ltr' },
-  { label: t('profile.direction.rtl'), value: 'rtl' },
 ])
 
 // ==================== Поиск города ====================
@@ -183,8 +175,7 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
       gender: event.data.gender || null,
       country_id: event.data.country_id || null,
       city: event.data.city ? toCity(event.data.city) : null,
-      direction: event.data.direction || 'ltr',
-      // Настройки ввода теперь редактируются на странице /settings.
+      // Направление и настройки ввода теперь редактируются на странице /settings.
       // Отправляем их без изменений, чтобы сохранение профиля их не затерло.
       settings: userData.value?.settings,
     })
@@ -260,9 +251,6 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
                 </div>
               </template>
             </USelectMenu>
-          </UFormField>
-          <UFormField :label="t('profile.fields.direction')" name="direction" :help="t('profile.help.direction')" class="md:col-span-2">
-            <URadioGroup v-model="state.direction" :items="directionOptions" orientation="horizontal" />
           </UFormField>
         </div>
 

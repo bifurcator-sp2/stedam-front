@@ -47,7 +47,10 @@ const links = computed(() => [
       <div class="w-full max-w-3xl flex flex-col gap-4">
         <PublicRolesCard />
 
-        <UCard variant="subtle">
+        <UCard
+          variant="subtle"
+          :ui="{ root: 'bg-transparent ring-0' }"
+        >
           <nav aria-label="Разделы профиля">
             <div class="flex flex-col divide-y divide-default">
               <NuxtLink

@@ -12,6 +12,8 @@ interface Props {
   color?: 'primary' | 'neutral' | 'error' | 'warning' | 'success' | 'info'
   /** Размер кнопки */
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+  /** Визуальный вариант кнопки (для variant="button") */
+  buttonVariant?: 'solid' | 'outline' | 'soft' | 'subtle' | 'ghost' | 'link'
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<Props>(), {
   icon: 'i-lucide-log-out',
   color: 'neutral',
   size: 'md',
+  buttonVariant: 'solid',
 })
 
 const { logout } = useSanctumAuth()
@@ -76,6 +79,7 @@ const menuItem = computed<DropdownMenuItem>(() => ({
     :icon="icon"
     :color="color"
     :size="size"
+    :variant="buttonVariant"
     :loading="isLoading"
     @click="handleLogout"
   />

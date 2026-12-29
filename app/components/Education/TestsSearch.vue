@@ -67,6 +67,15 @@ const isAutonomous = computed(() => {
   return props.selectedTaxonomyId !== undefined && props.selectedTaxonomyId !== null
 })
 
+// Если в layout есть GlobalSearch — локальный инпут скрывается,
+// а поиск идёт через глобальный (плейсхолдер передаём ему).
+// В автономном (встроенном) режиме поиск не связан с ?search,
+// поэтому регистрация отключается.
+const { active: globalSearchActive } = useGlobalSearchRegistration({
+  placeholder: 'Поиск по заданиям...',
+  enabled: () => !isAutonomous.value
+})
+
 // ==================== Респонсив по контейнеру ====================
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -223,6 +232,24 @@ function clearSearch() {
     })
   }
 }
+
+// Внешние изменения ?search (например, из глобального поиска)
+// подхватываем в локальное состояние, пока поиск не автономный.
+watch(
+  [isAutonomous, () => route.query.search],
+  ([autonomous, raw]) => {
+    if (autonomous) return
+
+    const value = (Array.isArray(raw) ? raw[0] : raw) || ''
+    if (value !== localSearch.value) {
+      localSearch.value = value
+      localPage.value = 1
+    }
+    if (value !== searchInput.value) {
+      searchInput.value = value
+    }
+  }
+)
 
 // ==================== Загрузка заданий ====================
 
@@ -468,7 +495,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div :class="searchWrapClass">
+      <div
+        v-if="!globalSearchActive"
+        :class="searchWrapClass"
+      >
         <UIcon
           name="i-lucide-search"
           class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
@@ -586,36 +616,12 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-1 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <UButton
-            icon="i-lucide-chevron-left"
-            color="neutral"
-            variant="outline"
-            size="xs"
-            :disabled="localPage <= 1"
-            class="rounded-none"
-            @click="goToPage(localPage - 1)"
-          >
-            Назад
-          </UButton>
-
-          <span class="text-[10px] font-medium text-slate-500 font-mono min-w-0 text-center">
-            Стр. {{ meta?.current_page || 1 }}
-          </span>
-
-          <UButton
-            icon="i-lucide-chevron-right"
-            trailing
-            color="neutral"
-            variant="outline"
-            size="xs"
-            :disabled="!meta?.has_more_pages"
-            class="rounded-none"
-            @click="goToPage(localPage + 1)"
-          >
-            Вперед
-          </UButton>
-        </div>
+        <AppPagination
+          :page="localPage"
+          :per-page="PER_PAGE"
+          :meta="meta"
+          @update:page="goToPage"
+        />
       </div>
     </LoadingOverlay>
   </div>
