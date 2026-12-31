@@ -48,6 +48,27 @@ export const useProfile = () => {
     }
   }
 
+  /** Обновляет аватар в общем состоянии после ответа сервера. */
+  function applyAvatar(avatar: UserData['avatar']) {
+    if (userData.value) {
+      userData.value = { ...userData.value, avatar }
+    }
+  }
+
+  /** Загрузить новый аватар и сразу применить его. */
+  async function uploadAvatar(file: Blob) {
+    const res = await api.uploadAvatar(file)
+    applyAvatar(res.avatar)
+    return res
+  }
+
+  /** Пересоздать случайный аватар и сразу применить его. */
+  async function regenerateAvatar() {
+    const res = await api.regenerateAvatar()
+    applyAvatar(res.avatar)
+    return res
+  }
+
   /**
    * Хелпер для обновления только куска settings (например, Ink)
    */
@@ -72,6 +93,8 @@ export const useProfile = () => {
     loaded,
     fetchUserData,
     saveUserData,
+    uploadAvatar,
+    regenerateAvatar,
     updateInkSettings,
   }
 }

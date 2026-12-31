@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const { user } = useSanctumAuth()
+const { userData } = useProfile()
 const { unreadCount, unreadOverflow, refreshUnreadCount, resetUnreadCount } = useNotifications()
 
 // Кружок с числом непрочитанных: «99+», когда больше, чем влезает в одну
@@ -23,8 +24,11 @@ onMounted(() => {
   if (user.value) refreshUnreadCount()
 })
 
+const displayName = computed(() =>
+  userData.value?.full_name || (user.value as { name?: string } | null)?.name || '')
+
 const initials = computed(() => {
-  const name = user.value?.name ?? ''
+  const name = displayName.value
   return name.split(' ').filter(Boolean).slice(0, 2).map((p: string) => p[0]?.toUpperCase() ?? '').join('')
 })
 </script>
@@ -36,8 +40,12 @@ const initials = computed(() => {
       class="flex items-center justify-center w-10 h-10 rounded-full overflow-hidden bg-primary-100 text-primary-700 font-medium ring-2 ring-transparent hover:ring-primary-400 transition"
       aria-label="Личный кабинет"
     >
-      <img v-if="user?.avatar" :src="user.avatar" :alt="user?.name" class="w-full h-full object-cover" />
-      <span v-else class="text-sm">{{ initials || '?' }}</span>
+      <CabinetUserAvatar
+        :avatar="userData?.avatar"
+        :name="displayName"
+        :initials="initials"
+        class="size-full text-sm"
+      />
     </NuxtLink>
 
     <!-- Индикатор непрочитанных: снаружи кнопки, иначе overflow-hidden его срежет.

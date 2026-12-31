@@ -20,10 +20,26 @@ const props = defineProps<{
 
 // Для администратора во всплывашке доступна кнопка «войти как».
 const { hasRole } = useAuth()
+const { userData } = useProfile()
 const isAdmin = computed(() => hasRole('admin'))
 const canImpersonate = computed(() => {
   const id = props.user?.id
   return (typeof id === 'number' || typeof id === 'string') && id !== ''
+})
+
+/** Аватар пользователя: из его объекта или из /api/user-data, если это текущий пользователь. */
+const avatar = computed<{ url: string, thumbnail: string | null } | string | null>(() => {
+  const userAvatar = props.user?.avatar
+  if (typeof userAvatar === 'string' && userAvatar) return userAvatar
+  if (userAvatar && typeof userAvatar === 'object' && typeof (userAvatar as { url?: unknown }).url === 'string') {
+    const candidate = userAvatar as { url: string, thumbnail?: string | null }
+    return { url: candidate.url, thumbnail: candidate.thumbnail ?? null }
+  }
+  const id = props.user?.id
+  if (id !== undefined && id !== null && String(id) === String(userData.value?.user_id)) {
+    return userData.value?.avatar ?? null
+  }
+  return null
 })
 
 type TextPart =
@@ -56,9 +72,11 @@ const parts = computed<TextPart[]>(() => {
         type="button"
         class="inline cursor-pointer font-medium text-[var(--ui-primary,#2563eb)] hover:underline"
       >
-        <UIcon
-          name="i-lucide-circle-user-round"
-          class="mr-1 inline-block size-[1em] shrink-0 align-[-0.125em]"
+        <CabinetUserAvatar
+          :avatar="avatar"
+          :name="part.value"
+          fallback-icon="i-lucide-circle-user-round"
+          class="mr-1 size-[1em] shrink-0 align-[-0.125em]"
         /><span>{{ part.value }}</span>
       </button>
 

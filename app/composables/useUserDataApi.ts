@@ -30,6 +30,14 @@ export interface CitySearchResponse {
   meta: CitySearchMeta
 }
 
+/** Аватар пользователя из /api/user-data (docs/user-avatar-api-spec.md). */
+export interface UserAvatar {
+  /** Полное изображение (у загруженных до 1024×1024, у дефолтных — SVG). */
+  url: string
+  /** Иконка (256×256; у дефолтных SVG может совпадать с url). */
+  thumbnail: string | null
+}
+
 export interface UserData {
   id: number
   user_id: number
@@ -43,6 +51,7 @@ export interface UserData {
   country_id: number | null
   city: City | null
   direction?: 'ltr' | 'rtl'
+  avatar: UserAvatar | null
   country: {
     id: number
     iso2: string
@@ -65,8 +74,13 @@ export interface UserData {
   updated_at: string
 }
 
+export interface AvatarResponse {
+  user_id: number
+  avatar: UserAvatar | null
+}
+
 export interface UserDataPayload {
-  avatar?: string | null,
+  avatar?: UserAvatar | null,
   first_name?: string | null
   last_name?: string | null
   middle_name?: string | null
@@ -93,6 +107,8 @@ export interface Country {
 export const useUserDataApi = () => {
   const config = useRuntimeConfig()
   const baseURL = config.public.apiBase
+  // Для мутаций используем общий клиент: он добавляет Sanctum/CSRF-заголовки.
+  const api = useApi()
 
   async function show(): Promise<UserData | null> {
     try {
@@ -126,6 +142,21 @@ export const useUserDataApi = () => {
     })
   }
 
+  /**
+   * Загрузка нового аватара (POST /api/user/avatar).
+   * Файл уходит в поле `avatar` как multipart/form-data.
+   */
+  async function uploadAvatar(file: Blob, fileName = 'avatar.jpg'): Promise<AvatarResponse> {
+    const form = new FormData()
+    form.append('avatar', file, fileName)
+    return await api.post<AvatarResponse>('/user/avatar', form)
+  }
+
+  /** Пересоздать случайный (дефолтный) аватар по ролям/полу. */
+  async function regenerateAvatar(): Promise<AvatarResponse> {
+    return await api.post<AvatarResponse>('/user/avatar/regenerate')
+  }
+
   // Справочник стран для селекта
   async function countries(): Promise<Country[]> {
     return await $fetch<Country[]>('/countries', {
@@ -148,5 +179,5 @@ export const useUserDataApi = () => {
     })
   }
 
-  return { show, save, destroy, countries, searchCities }
+  return { show, save, destroy, uploadAvatar, regenerateAvatar, countries, searchCities }
 }

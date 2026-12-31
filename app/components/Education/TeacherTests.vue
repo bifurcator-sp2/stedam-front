@@ -231,7 +231,12 @@ function createTest() {
             class="shrink-0 flex items-center justify-center size-10 rounded-lg bg-primary/10 text-primary"
             title="Мое задание"
           >
-            <UIcon name="i-lucide-user" class="size-5" />
+            <CabinetUserAvatar
+              :avatar="userData?.avatar"
+              :name="userData?.full_name"
+              fallback-icon="i-lucide-user"
+              class="size-5"
+            />
           </div>
         </div>
 

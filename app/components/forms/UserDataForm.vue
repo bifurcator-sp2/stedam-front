@@ -198,7 +198,12 @@ async function onSubmit(event: FormSubmitEvent<typeof state>) {
     <UCard variant="subtle">
       <template #header>
         <div class="flex items-center gap-3">
-          <UIcon name="i-lucide-user" class="w-6 h-6 text-primary" />
+          <CabinetUserAvatar
+            :avatar="userData?.avatar"
+            :name="userData?.full_name ?? authUser?.name"
+            fallback-icon="i-lucide-user"
+            class="size-6 text-primary"
+          />
           <div>
             <h3 class="font-semibold text-highlighted">{{ t('profile.title') }}</h3>
             <p class="text-sm text-muted">{{ t('profile.subtitle', { name: authUser?.name ?? '' }) }}</p>

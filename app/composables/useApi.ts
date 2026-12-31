@@ -114,8 +114,24 @@ function performRedirect(router: any, target: string): boolean {
   if (router?.currentRoute?.value?.fullPath === href) return false
   redirectsInFlight.add(href)
   recentRedirects.set(href, Date.now())
+  // Сначала переписываем текущую запись истории на целевой адрес. Без этого
+  // жёсткий уход из SPA-документа, у которого уже есть pushState-записи,
+  // оставляет старую запись (например /learn/1) внутри этого документа:
+  // Chrome возвращает её по кнопке «Назад» вместо предыдущей страницы, и
+  // виден застывший прелоадер «Обработка данных». Одного location.replace
+  // для этого недостаточно — он не вычищает запись из памяти SPA-документа.
+  try {
+    const url = new URL(href, window.location.href)
+    if (url.origin === window.location.origin) {
+      window.history.replaceState(null, '', url.href)
+    }
+  } catch {
+    // history.replaceState недоступен/URL не разрешается — просто уходим.
+  }
   // Жёсткая перезагрузка: уходим на адрес с сервера, сбрасывая всё состояние SPA.
-  window.location.assign(href)
+  // replace, а не assign: это редирект вместо текущего адреса, а не переход,
+  // который должен остаться в истории.
+  window.location.replace(href)
   return true
 }
 

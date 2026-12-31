@@ -15,6 +15,8 @@ interface NavItem {
   icon: string
   to: string
   isSystem?: boolean
+  /** Вместо иконки показать аватар текущего пользователя (если он есть). */
+  useAvatar?: boolean
   /** Дискриминатор: у обычного пункта сепаратора быть не может. */
   separator?: false
 }
@@ -60,6 +62,7 @@ function separatorProps(entry: NavSeparator) {
 }
 
 const { roles, allRoles } = useAuth()
+const { userData } = useProfile()
 const { getActiveRole } = useActiveRole()
 
 // ✅ Реактивный activeRole — иначе при смене роли / загрузке данных
@@ -68,7 +71,7 @@ const activeRole = computed(() => getActiveRole())
 
 const navItemsShared: NavEntry[] = [
   { separator: true },
-  { label: 'Профиль', icon: 'i-lucide-circle-user', to: '/profile' },
+  { label: 'Профиль', icon: 'i-lucide-circle-user', to: '/profile', useAvatar: true },
   { label: 'Поддержка', icon: 'i-lucide-life-buoy', to: '/support' },
   { label: 'Настройки', icon: 'i-lucide-settings', to: '/settings' },
   { label: 'Выйти', icon: 'i-lucide-log-out', to: '/logout' },
@@ -256,8 +259,15 @@ watch(
             :aria-current="isActive(entry.to) ? 'page' : undefined"
             :title="isIcons ? entry.label : undefined"
           >
-            <!-- Основная иконка -->
-            <UIcon :name="entry.icon" class="w-5 h-5 shrink-0" />
+            <!-- Основная иконка (у профиля — аватар текущего пользователя) -->
+            <CabinetUserAvatar
+              v-if="entry.useAvatar"
+              :avatar="userData?.avatar"
+              :name="userData?.full_name"
+              :fallback-icon="entry.icon"
+              class="w-5 h-5 shrink-0"
+            />
+            <UIcon v-else :name="entry.icon" class="w-5 h-5 shrink-0" />
 
             <!-- Текст и замочек (показываем только если меню развернуто) -->
             <template v-if="isExpanded">

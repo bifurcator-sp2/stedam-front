@@ -212,14 +212,8 @@ const currentDateLabel = computed(() => {
 })
 
 const greeting = computed(() => {
-  const hour = now.value.getHours()
-  let part = 'Доброй ночи'
-  if (hour >= 5 && hour < 12) part = 'Доброе утро'
-  else if (hour >= 12 && hour < 18) part = 'Добрый день'
-  else if (hour >= 18 && hour < 23) part = 'Добрый вечер'
-
   const name = (user.value?.name ?? '').trim().split(/\s+/)[0] ?? ''
-  return name ? `${part}, ${name}!` : `${part}!`
+  return name ? `Привет, ${name}!` : 'Привет!'
 })
 
 // ==================== Колонки и переключение ====================
@@ -308,7 +302,7 @@ onMounted(() => {
   void Promise.all([loadLessonTypesCatalog(), loadLessonTypeMap()]).finally(() => {
     typeSourcesReady.value = true
   })
-  // «now» и приветствие зависят от текущего момента — раз в минуту
+  // «now» и дата зависят от текущего момента — раз в минуту
   // обновляем ленту, пока вкладка видна.
   refreshTimer = setInterval(() => {
     if (document.visibilityState === 'visible') void loadToday()

@@ -47,6 +47,8 @@ const links = computed(() => [
       <div class="w-full max-w-3xl flex flex-col gap-4">
         <PublicRolesCard />
 
+        <CabinetUserAvatarUpload />
+
         <UCard
           variant="subtle"
           :ui="{ root: 'bg-transparent ring-0' }"
