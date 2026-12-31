@@ -1,7 +1,10 @@
 <!-- app/components/Education/LessonListElement.vue -->
 <script setup lang="ts">
+import { ACTUAL_LESSON_SCOPES, gradeMarkColor } from '~/types/lesson'
 import type { LessonListItem, LessonTypeOption } from '~/types/lesson'
-import { lessonTypeCssVars } from '~/utils/lessonType'
+import { complexityLevel } from '~/utils/complexity'
+import { formatLessonMark, lessonPreGrade, lessonTeacherGrade, toRuMark } from '~/utils/lessonGrade'
+import { lessonTypeColor } from '~/utils/lessonType'
 
 interface TaxonomyNode {
   id: number
@@ -42,7 +45,6 @@ const emit = defineEmits<{
 }>()
 
 const TITLE_FALLBACK = 'Без названия'
-const DESCRIPTION_FALLBACK = 'Без описания'
 
 function findPath(nodes: TaxonomyNode[], targetId: number): TaxonomyNode[] | null {
   for (const node of nodes) {
@@ -70,16 +72,40 @@ const chains = computed(() => {
   }).filter((chain) => chain.length > 0)
 })
 
-const hasBreadcrumbs = computed(() => chains.value.length > 0)
-
 const lessonType = computed<LessonTypeOption | null>(() => {
   const code = props.lesson.type
   if (!code) return null
   return props.lessonTypes.find((t) => t.code === code) ?? null
 })
 
-// Контур + заливка карточки по типу урока (home_work, class_work, …)
-const typeCssVars = computed(() => lessonTypeCssVars(lessonType.value))
+// Цвет типа урока: им окрашиваются и название, и левая граница карточки.
+const typeColor = computed<string | null>(() => lessonTypeColor(lessonType.value))
+const typeColorStyle = computed<Record<string, string> | undefined>(() =>
+  typeColor.value ? { color: typeColor.value } : undefined
+)
+const cardStyle = computed<Record<string, string>>(() => ({
+  borderLeftColor: typeColor.value ?? 'var(--ui-text,#111827)'
+}))
+
+const detailsOpen = ref(false)
+
+const scopeLabel = computed<string | null>(() => {
+  const scope = props.lesson.actual_lesson_scope
+  if (!scope) return null
+  return ACTUAL_LESSON_SCOPES[scope]?.label ?? scope
+})
+
+const taxonomyIdsText = computed<string>(() => (props.lesson.taxonomy_ids ?? []).join(', '))
+
+const complexityText = computed<string | null>(() => {
+  const value = props.lesson.complexity
+  if (value == null || !Number.isFinite(Number(value))) return null
+  return `${Math.round(Number(value) * 100)}% · ${complexityLevel(value).label}`
+})
+
+const preGrade = computed<number | null>(() => lessonPreGrade(props.lesson))
+const teacherGrade = computed<number | null>(() => lessonTeacherGrade(props.lesson))
+const effectiveGrade = computed<number | null>(() => toRuMark(props.lesson.grade?.grade))
 
 const openEvent = computed(() => props.emitOpenOn)
 
@@ -88,12 +114,7 @@ function displayTitle(l: LessonWithTaxonomies): string {
   return t || TITLE_FALLBACK
 }
 
-function displayDescription(l: LessonWithTaxonomies): string {
-  const d = (l.description ?? '').trim()
-  return d || DESCRIPTION_FALLBACK
-}
-
-function formatDate(iso: string | null): string {
+function formatDate(iso: string | null | undefined): string {
   if (!iso) return '—'
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
@@ -171,20 +192,13 @@ function onCardDragEnd(): void {
     role="button"
     tabindex="0"
     :draggable="!disabled"
-    class="lesson-card group flex flex-col sm:flex-row sm:items-stretch w-full text-left rounded-lg border transition-colors select-none overflow-hidden border-l-4"
-    :style="typeCssVars
-      ? { ...typeCssVars, borderColor: 'var(--lesson-type-border)', backgroundColor: 'var(--lesson-type-bg)' }
-      : undefined"
+    class="lesson-card group flex flex-col sm:flex-row sm:items-center w-full text-left transition-colors select-none border-y-0 border-r-0 border-l-4 border-solid"
     :class="[
-      typeCssVars
-        ? ''
-        : lesson.published
-          ? 'border-[var(--ui-border,#e5e7eb)] border-l-emerald-500 bg-[var(--ui-bg,#ffffff)]'
-          : 'border-[var(--ui-border,#e5e7eb)] border-l-slate-300 dark:border-l-slate-600 bg-[var(--ui-bg,#ffffff)]',
       disabled
         ? 'cursor-default opacity-80'
-        : 'cursor-grab active:cursor-grabbing hover:border-[var(--ui-primary,#3b82f6)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]',
+        : 'cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]',
     ]"
+    :style="cardStyle"
     :aria-label="`Открыть урок: ${displayTitle(lesson)}`"
     :aria-disabled="disabled"
     @[openEvent]="onCardClick"
@@ -193,15 +207,25 @@ function onCardDragEnd(): void {
     @dragstart="onCardDragStart"
     @dragend="onCardDragEnd"
   >
-    <!-- Слот правой части (кнопка действия); клики не всплывают на карточку.
-         Белая подложка под кнопкой, чтобы цвета кнопки не смешивались с фоном карточки. -->
+    <!-- Правая часть: дата по расписанию и действия в одну строку. -->
     <div
-      v-if="$slots.actions"
-      class="order-2 flex w-full shrink-0 items-center px-3 pb-3 sm:w-auto sm:px-2 sm:pb-0"
-      @click.stop
-      @dblclick.stop
+      v-if="$slots.actions || lesson.schedule_date"
+      class="order-2 flex shrink-0 items-center justify-end gap-2 px-3 pb-3 sm:px-0 sm:pb-0 sm:pr-2"
     >
-      <div class="action-plate w-full rounded-lg p-0.5 sm:w-[145px]">
+      <span
+        v-if="lesson.schedule_date"
+        class="shrink-0 whitespace-nowrap font-mono text-[11px] leading-none text-[var(--ui-text-muted,#9ca3af)]"
+        :title="`Дата по расписанию: ${formatDate(lesson.schedule_date)}`"
+      >
+        {{ formatDate(lesson.schedule_date) }}
+      </span>
+
+      <div
+        v-if="$slots.actions"
+        class="flex flex-nowrap items-center justify-end gap-1.5"
+        @click.stop
+        @dblclick.stop
+      >
         <slot
           name="actions"
           :lesson="lesson"
@@ -210,110 +234,284 @@ function onCardDragEnd(): void {
       </div>
     </div>
 
+    <!-- Слева только название. По нажатию — всплывашка со всеми данными урока. -->
     <div
-      class="order-1 flex-1 min-w-0 p-3 sm:p-3.5 transition-opacity duration-200"
+      class="order-1 flex-1 min-w-0 px-3 py-2.5 sm:py-3 transition-opacity duration-200"
       :class="lesson.published ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'"
     >
-      <!-- Верхняя строка: ID, счётчик блоков, дата -->
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1.5 text-[11px] font-mono text-[var(--ui-text-muted,#9ca3af)]">
-        <span>#{{ lesson.id }}</span>
-        <span class="text-[var(--ui-border,#e5e7eb)]">·</span>
-        <span class="inline-flex items-center gap-1">
-          <UIcon name="i-lucide-layers" class="w-3 h-3" />
-          {{ lesson.blocks_count }}
-        </span>
-        <!-- Тип урока -->
-        <span class="text-[var(--ui-border,#e5e7eb)]">·</span>
-        <span
-          v-if="lessonType"
-          class="inline-flex items-center gap-1 rounded-full border px-1.5 leading-tight whitespace-nowrap"
-          :style="{
-            borderColor: 'var(--lesson-type-badge)',
-            color: 'var(--lesson-type-badge)',
-            backgroundColor: 'var(--lesson-type-bg)',
-          }"
-          :title="lessonType.description || undefined"
-        >
-          <UIcon name="i-lucide-tag" class="w-3 h-3" />
-          {{ lessonType.title }}
-        </span>
-        <span v-else class="inline-flex items-center gap-1 opacity-70">
-          <UIcon name="i-lucide-tag" class="w-3 h-3" />
-          —
-        </span>
-        <span class="ml-auto shrink-0">{{ formatDate(lesson.created_at) }}</span>
-      </div>
-
-      <!-- Хлебные крошки -->
-      <nav
-        v-if="hasBreadcrumbs"
-        class="mb-2 space-y-0.5"
-        aria-label="Хлебные крошки"
+      <UPopover
+        v-model:open="detailsOpen"
+        :ui="{ content: 'z-[70] w-[22rem] max-w-[calc(100vw-2rem)] overflow-y-auto p-3' }"
       >
-        <ol
-          v-for="(chain, ci) in chains"
-          :key="`chain-${ci}`"
-          class="flex flex-wrap items-center gap-x-0.5 gap-y-0 text-[11px] leading-tight text-[var(--ui-text-muted,#9ca3af)]"
+        <button
+          type="button"
+          class="block w-full rounded-sm text-left text-lg sm:text-xl font-semibold leading-snug break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
+          :class="lesson.title?.trim()
+            ? 'text-[var(--ui-text,#111827)]'
+            : 'text-[var(--ui-text-muted,#9ca3af)] italic'"
+          :style="lesson.title?.trim() ? typeColorStyle : undefined"
+          :aria-label="`Показать все данные урока: ${displayTitle(lesson)}`"
+          :title="displayTitle(lesson)"
+          @click.stop
+          @dblclick.stop
+          @keydown.stop
         >
-          <li
-            v-for="(crumb, i) in chain"
-            :key="crumb.id"
-            class="inline-flex items-center gap-0.5 min-w-0"
-          >
-            <button
-              type="button"
-              class="truncate max-w-full sm:max-w-[14rem] rounded px-0.5 -mx-0.5 hover:text-[var(--ui-primary,#3b82f6)] hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
-              :class="i === chain.length - 1
-                ? 'font-medium text-[var(--ui-text,#111827)]'
-                : ''"
-              :title="crumb.title"
-              @click="onCrumbClick(crumb.id, $event)"
-              @dblclick.stop
+          {{ displayTitle(lesson) }}
+        </button>
+
+        <template #content>
+          <div class="space-y-3 text-xs">
+            <!-- Шапка: название и статус публикации -->
+            <div class="flex items-start gap-2 border-b border-[var(--ui-border,#e5e7eb)] pb-2">
+              <div class="min-w-0 flex-1">
+                <div
+                  class="font-semibold leading-snug break-words"
+                  :style="typeColorStyle"
+                >
+                  {{ displayTitle(lesson) }}
+                </div>
+                <div
+                  v-if="lessonType"
+                  class="mt-0.5 text-[11px]"
+                  :style="typeColorStyle"
+                >
+                  {{ lessonType.title }}
+                </div>
+              </div>
+              <span
+                class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                :class="lesson.published
+                  ? 'bg-success/10 text-success'
+                  : 'bg-elevated text-muted'"
+              >
+                {{ lesson.published ? 'Опубликован' : 'Черновик' }}
+              </span>
+            </div>
+
+            <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5">
+              <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                ID
+              </dt>
+              <dd class="font-mono">
+                #{{ lesson.id }}
+              </dd>
+
+              <template v-if="lessonType">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Тип
+                </dt>
+                <dd
+                  class="min-w-0 break-words"
+                  :style="typeColorStyle"
+                >
+                  {{ lessonType.title }}
+                  <div
+                    v-if="lessonType.description"
+                    class="mt-0.5 text-[11px] font-normal text-[var(--ui-text-muted,#6b7280)]"
+                  >
+                    {{ lessonType.description }}
+                  </div>
+                </dd>
+              </template>
+              <template v-else-if="lesson.type">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Тип
+                </dt>
+                <dd class="font-mono">
+                  {{ lesson.type }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.blocks_count != null">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Блоков
+                </dt>
+                <dd class="tabular-nums">
+                  {{ lesson.blocks_count }}
+                </dd>
+              </template>
+
+              <template v-if="complexityText">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Сложность
+                </dt>
+                <dd>
+                  {{ complexityText }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.weight != null">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Вес раздела
+                </dt>
+                <dd class="tabular-nums">
+                  {{ lesson.weight }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.actual_lesson_scope">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Статус ученика
+                </dt>
+                <dd>
+                  {{ scopeLabel }}
+                </dd>
+              </template>
+
+              <template v-if="typeof lesson.saved === 'boolean'">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Сохранён
+                </dt>
+                <dd>
+                  {{ lesson.saved ? 'Да' : 'Нет' }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.schedule_date">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Дата по расписанию
+                </dt>
+                <dd>
+                  {{ formatDate(lesson.schedule_date) }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.created_at">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Создан
+                </dt>
+                <dd>
+                  {{ formatDate(lesson.created_at) }}
+                </dd>
+              </template>
+
+              <template v-if="lesson.updated_at">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  Обновлён
+                </dt>
+                <dd>
+                  {{ formatDate(lesson.updated_at) }}
+                </dd>
+              </template>
+
+              <template v-if="taxonomyIdsText">
+                <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                  ID разделов
+                </dt>
+                <dd class="break-words font-mono">
+                  {{ taxonomyIdsText }}
+                </dd>
+              </template>
+            </dl>
+
+            <div
+              v-if="chains.length"
+              class="border-t border-[var(--ui-border,#e5e7eb)] pt-2"
             >
-              {{ crumb.title }}
-            </button>
+              <div class="mb-1 text-[var(--ui-text-muted,#6b7280)]">
+                Разделы
+              </div>
+              <div
+                v-for="(chain, ci) in chains"
+                :key="`details-chain-${ci}`"
+                class="flex flex-wrap items-center gap-0.5 text-[11px] leading-tight"
+              >
+                <template
+                  v-for="(crumb, i) in chain"
+                  :key="crumb.id"
+                >
+                  <button
+                    type="button"
+                    class="max-w-full truncate hover:text-[var(--ui-primary,#3b82f6)] hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
+                    :class="i === chain.length - 1
+                      ? 'font-medium text-[var(--ui-text,#111827)]'
+                      : ''"
+                    :title="crumb.title"
+                    @click="onCrumbClick(crumb.id, $event)"
+                  >
+                    {{ crumb.title }}
+                  </button>
+                  <UIcon
+                    v-if="i < chain.length - 1"
+                    name="i-lucide-chevron-right"
+                    class="size-3 shrink-0 opacity-50"
+                    aria-hidden="true"
+                  />
+                </template>
+              </div>
+            </div>
 
-            <UIcon
-              v-if="i < chain.length - 1"
-              name="i-lucide-chevron-right"
-              class="w-3 h-3 shrink-0 opacity-50"
-              aria-hidden="true"
-            />
-          </li>
-        </ol>
-      </nav>
+            <div
+              v-if="lesson.description?.trim()"
+              class="border-t border-[var(--ui-border,#e5e7eb)] pt-2"
+            >
+              <div class="mb-1 text-[var(--ui-text-muted,#6b7280)]">
+                Описание
+              </div>
+              <div class="whitespace-pre-line break-words leading-relaxed text-[var(--ui-text,#111827)]">
+                {{ lesson.description }}
+              </div>
+            </div>
 
-      <!-- Название -->
-      <div
-        class="text-sm font-medium mb-1 break-words"
-        :class="lesson.title?.trim()
-          ? 'text-[var(--ui-text,#111827)]'
-          : 'text-[var(--ui-text-muted,#9ca3af)] italic'"
-      >
-        {{ displayTitle(lesson) }}
-      </div>
-
-      <!-- Описание -->
-      <div
-        class="text-xs leading-normal line-clamp-2 break-words"
-        :class="lesson.description?.trim()
-          ? 'text-[var(--ui-text-muted,#64748b)]'
-          : 'text-[var(--ui-text-muted,#9ca3af)] italic'"
-      >
-        {{ displayDescription(lesson) }}
-      </div>
+            <div
+              v-if="lesson.grade"
+              class="border-t border-[var(--ui-border,#e5e7eb)] pt-2"
+            >
+              <div class="mb-1 text-[var(--ui-text-muted,#6b7280)]">
+                Оценка
+              </div>
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
+                <template v-if="lesson.grade.status">
+                  <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                    Статус
+                  </dt>
+                  <dd>
+                    {{ lesson.grade.status }}
+                  </dd>
+                </template>
+                <template v-if="preGrade !== null">
+                  <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                    Предварительная
+                  </dt>
+                  <dd
+                    class="font-mono font-semibold tabular-nums"
+                    :style="{ color: gradeMarkColor(preGrade) }"
+                  >
+                    {{ formatLessonMark(preGrade) }}
+                  </dd>
+                </template>
+                <template v-if="teacherGrade !== null">
+                  <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                    Преподавателя
+                  </dt>
+                  <dd
+                    class="font-mono font-semibold tabular-nums"
+                    :style="{ color: gradeMarkColor(teacherGrade) }"
+                  >
+                    {{ formatLessonMark(teacherGrade) }}
+                  </dd>
+                </template>
+                <template v-if="effectiveGrade !== null">
+                  <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                    Итоговая
+                  </dt>
+                  <dd class="font-mono tabular-nums">
+                    {{ formatLessonMark(effectiveGrade) }}
+                  </dd>
+                </template>
+                <template v-if="lesson.grade.learn_id != null">
+                  <dt class="text-[var(--ui-text-muted,#6b7280)]">
+                    ID прохождения
+                  </dt>
+                  <dd class="font-mono">
+                    {{ lesson.grade.learn_id }}
+                  </dd>
+                </template>
+              </dl>
+            </div>
+          </div>
+        </template>
+      </UPopover>
     </div>
   </div>
 </template>
-
-<style scoped>
-/* Белая подложка под кнопкой действия: кнопка рисуется поверх неё */
-.action-plate {
-  background-color: #ffffff;
-}
-
-/* Кнопка действия занимает всю фиксированную ширину подложки */
-.action-plate :deep(button) {
-  width: 100%;
-}
-</style>

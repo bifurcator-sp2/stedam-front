@@ -116,16 +116,16 @@ function goToPage(page: number) {
             @open="openLesson"
           >
             <template #actions>
-              <span
-                class="flex flex-col items-center justify-center gap-1 px-3 py-2 rounded-lg
-                       bg-primary/10 text-primary group-hover:bg-primary group-hover:text-inverted
-                       transition-colors"
-              >
-                <UIcon name="i-lucide-circle-play" class="w-8 h-8" />
-                <span class="text-[11px] leading-none font-medium">
-                  Приступить к уроку
-                </span>
-              </span>
+              <UButton
+                icon="i-lucide-circle-play"
+                label="Приступить"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                class="whitespace-nowrap"
+                :ui="{ label: 'whitespace-nowrap', leadingIcon: 'shrink-0' }"
+                @click="openLesson(l.id)"
+              />
             </template>
           </EducationLessonListElement>
         </li>

@@ -2,8 +2,9 @@
 <!-- depricated -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ACTUAL_LESSON_SCOPES, gradeMarkColor, normalizeGradeToRuScale, resolveActualLessonScopeMeta } from '~/types/lesson'
+import { ACTUAL_LESSON_SCOPES, gradeMarkColor, resolveActualLessonScopeMeta } from '~/types/lesson'
 import type { ActualLessonScope, ActualLessonScopeMeta, LessonListItem, LessonsPage, LessonTypeOption } from '~/types/lesson'
+import { formatLessonMark, lessonHasGrade, lessonPreGrade, lessonTeacherGrade } from '~/utils/lessonGrade'
 
 // ==================== Зависимости ====================
 
@@ -189,16 +190,14 @@ function onLessonOpen(l: LessonListItem) {
   router.push(meta.href)
 }
 
-// Оценка (0.0…1.0) → шкала 0.0…5.0 с округлением до 1 знака
-function lessonMark(l: LessonListItem): number | null {
-  if (l.grade?.grade == null) return null
-  return normalizeGradeToRuScale(l.grade.grade)
-}
-
-// Цвет фона по округлению вверх до целой оценки; текст всегда белый
-function lessonMarkStyle(l: LessonListItem): { backgroundColor: string } | undefined {
-  const mark = lessonMark(l)
-  return mark ? { backgroundColor: gradeMarkColor(mark) } : undefined
+function lessonGradeTitle(l: LessonListItem): string {
+  const parts: string[] = []
+  const pre = lessonPreGrade(l)
+  const teacher = lessonTeacherGrade(l)
+  if (pre !== null) parts.push(`Предварительная: ${formatLessonMark(pre)}`)
+  if (teacher !== null) parts.push(`Оценка преподавателя: ${formatLessonMark(teacher)}`)
+  if (l.grade?.status) parts.push(l.grade.status)
+  return parts.join(' · ')
 }
 
 // Валидный learn_id из grade для перехода к просмотру оценки; null — переходить некуда.
@@ -292,29 +291,60 @@ function onGradeOpen(l: LessonListItem) {
             >
               <!-- Кнопка справа зависит от actual_lesson_scope -->
               <template #actions>
-                <!-- grades: статус + нормализованная оценка -->
+                <!-- Если оценка уже есть — компактный виджет
+                     «предварительная → оценка преподавателя». -->
+                <button
+                  v-if="lessonHasGrade(l)"
+                  type="button"
+                  class="inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-elevated/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ui-primary,#3b82f6)]"
+                  :class="gradeLearnId(l) === null ? 'cursor-default' : 'cursor-pointer'"
+                  :aria-disabled="gradeLearnId(l) === null"
+                  :title="lessonGradeTitle(l)"
+                  :aria-label="lessonGradeTitle(l)"
+                  @click="onGradeOpen(l)"
+                >
+                  <span
+                    v-if="lessonPreGrade(l) !== null"
+                    class="font-mono font-semibold leading-none tabular-nums opacity-70"
+                    :class="lessonTeacherGrade(l) === null ? 'text-sm opacity-100' : 'text-[10px]'"
+                    :style="{ color: gradeMarkColor(lessonPreGrade(l)!) }"
+                  >
+                    {{ formatLessonMark(lessonPreGrade(l)) }}
+                  </span>
+                  <span
+                    v-if="lessonTeacherGrade(l) !== null"
+                    class="font-mono text-xl font-bold leading-none tabular-nums"
+                    :style="{ color: gradeMarkColor(lessonTeacherGrade(l)!) }"
+                  >
+                    {{ formatLessonMark(lessonTeacherGrade(l)) }}
+                  </span>
+                  <span
+                    v-else-if="lessonPreGrade(l) !== null"
+                    class="text-[9px] uppercase leading-none text-[var(--ui-text-muted,#9ca3af)]"
+                  >
+                    предв.
+                  </span>
+                  <UIcon
+                    v-if="gradeLearnId(l) !== null"
+                    name="i-lucide-chevron-right"
+                    class="size-3.5 shrink-0 text-[var(--ui-text-muted,#9ca3af)]"
+                    aria-hidden="true"
+                  />
+                </button>
+
                 <UButton
-                  v-if="l.actual_lesson_scope === 'grades'"
+                  v-else-if="l.actual_lesson_scope === 'grades'"
                   :icon="scopeMeta(l).icon"
+                  :label="l.grade?.status ?? scopeMeta(l).label"
                   color="neutral"
-                  variant="solid"
-                  class="w-full flex-row justify-center gap-2 px-3 py-2 text-white sm:w-auto sm:flex-col sm:gap-1"
-                  :ui="{ label: 'whitespace-normal text-center leading-tight' }"
-                  :style="lessonMarkStyle(l)"
+                  variant="subtle"
+                  size="xs"
+                  class="whitespace-nowrap"
+                  :ui="{ label: 'whitespace-nowrap', leadingIcon: 'shrink-0' }"
                   :aria-disabled="gradeLearnId(l) === null"
                   :class="gradeLearnId(l) === null ? 'cursor-default' : 'cursor-pointer'"
                   @click="onGradeOpen(l)"
-                >
-                  <span class="text-[11px] leading-none font-medium">
-                    {{ l.grade?.status ?? scopeMeta(l).label }}
-                  </span>
-                  <span
-                    v-if="lessonMark(l)"
-                    class="text-2xl leading-none font-bold"
-                  >
-                    {{ lessonMark(l) }}
-                  </span>
-                </UButton>
+                />
 
                 <UButton
                   v-else
@@ -322,8 +352,9 @@ function onGradeOpen(l: LessonListItem) {
                   :label="scopeMeta(l).label"
                   :color="scopeMeta(l).color"
                   variant="subtle"
-                  class="w-full flex-row justify-center gap-2 px-3 py-2 text-[11px] sm:w-auto sm:flex-col sm:gap-1"
-                  :ui="{ label: 'whitespace-normal text-center leading-tight' }"
+                  size="xs"
+                  class="whitespace-nowrap"
+                  :ui="{ label: 'whitespace-nowrap', leadingIcon: 'shrink-0' }"
                   :aria-disabled="scopeMeta(l).href === null"
                   @click="onLessonOpen(l)"
                 />

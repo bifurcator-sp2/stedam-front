@@ -80,6 +80,7 @@ const navItemsByRoles: Record<string, NavEntry[]> = {
   ],
 
   student: [
+    { label: 'Stedam', icon: 'i-lucide-compass', to: '/' },
     { label: 'Работы', icon: 'i-lucide-notebook-pen', to: '/learn/select-lesson' },
     { label: 'Учебная нагрузка', icon: 'i-lucide-graduation-cap', to: '/domains' },
     { label: 'Курсы', icon: 'i-lucide-graduation-cap', to: '/courses' },
@@ -89,6 +90,7 @@ const navItemsByRoles: Record<string, NavEntry[]> = {
     { label: '?AI ученика', icon: 'i-lucide-sparkles', to: '/student-ai' },
   ],
   teacher: [
+    { label: 'Stedam', icon: 'i-lucide-compass', to: '/' },
     { label: 'Работы', icon: 'i-lucide-file-check-2', to: '/grade' },
     { label: 'Учебная нагрузка', icon: 'i-lucide-graduation-cap', to: '/domains' },
     { label: '?Журнал', icon: 'i-lucide-calendar-check', to: '/teacher-sheduler' },

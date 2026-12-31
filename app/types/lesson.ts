@@ -184,8 +184,12 @@ export function resolveActualLessonScopeMeta(
 
 // Оценка урока (actual_lesson_scope === 'grades')
 export interface LessonGrade {
-  // 0.0 … 1.0
-  grade: number
+  // 0.0 … 1.0. Итоговая оценка преподавателя, иначе предварительная, иначе null.
+  grade: number | null
+  // Предварительная оценка (0.0 … 1.0), если пришла отдельно от итоговой.
+  pre_grade?: number | null
+  // Оценка преподавателя (0.0 … 1.0), если пришла отдельно от предварительной.
+  teacher_grade?: number | null
   status: string
   // id прохождения (/learns/{id}) — для перехода к просмотру оценки.
   learn_id?: number | null
@@ -223,6 +227,12 @@ export interface LessonListItem {
   created_at: string | null
   updated_at: string | null
   taxonomy_ids?: number[]
+  // Сложность урока 0.0 … 1.0 (показывается во всплывающей карточке).
+  complexity?: number | null
+  // Вес узла таксономии, к которому относится урок.
+  weight?: number | null
+  // Дата, на которую урок назначен ученику (learn.schedule_date).
+  schedule_date?: string | null
   actual_lesson_scope?: ActualLessonScope | null
   grade?: LessonGrade | null
 }
