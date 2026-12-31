@@ -6,7 +6,6 @@ import type { FaceAccount } from '~/composables/useFaceProfiles'
 
 const { t } = useI18n();
 const toast = useToast()
-const route = useRoute()
 const config = useRuntimeConfig()
 const client = useSanctumClient()
 
@@ -75,6 +74,16 @@ const schema = z.object({
   remember: z.boolean().optional().default(false),
 })
 
+// После успешной авторизации всегда ведём на корень проекта.
+// Если email ещё не подтверждён — сначала на страницу подтверждения.
+async function navigateAfterLogin() {
+  if (!user.value?.email_verified_at) {
+    await navigateTo({ path: '/verify-email', query: { redirect: '/' } })
+  } else {
+    await navigateTo('/')
+  }
+}
+
 async function onSubmitPassword(payload: FormSubmitEvent<z.output<typeof schema>>) {
   try {
     await login({
@@ -85,12 +94,7 @@ async function onSubmitPassword(payload: FormSubmitEvent<z.output<typeof schema>
     rememberAccount({ email: payload.data.email, name: user.value?.name })
     toast.add({ title: t('login.success.title'), color: 'success' })
 
-    const target = (route.query.redirect as string) || '/'
-    if (!user.value?.email_verified_at) {
-      await navigateTo({ path: '/verify-email', query: { redirect: target } })
-    } else {
-      await navigateTo(target)
-    }
+    await navigateAfterLogin()
   } catch (error: any) {
     toast.add({
       title: t('login.fail.title'),
@@ -103,11 +107,12 @@ async function onSubmitPassword(payload: FormSubmitEvent<z.output<typeof schema>
 // --- 3. Логика для входа по КОДУ ---
 const CODE_LENGTH = 6
 const codeEmail = ref('')
-const codeValue = ref('')
+// UPinInput работает с массивом значений; код собираем из них строкой.
+const codeDigits = ref<number[]>([])
 const isCodeSent = ref(false)
 const isSendingCode = ref(false)
 const isLoggingIn = ref(false)
-const codeInput = ref<{ inputRef?: HTMLInputElement } | null>(null)
+const codeInput = ref<{ inputsRef?: Array<{ $el?: HTMLElement | null }> } | null>(null)
 const sendingAccountEmail = ref('')
 const faceMatches = ref<FaceAccount[]>([])
 const faceMatchesEl = ref<HTMLElement | null>(null)
@@ -145,22 +150,10 @@ function onFaceMatched(accounts: FaceAccount[]) {
   }
 }
 
-// Оставляем в поле только цифры и не больше 6 символов.
-function normalizeCode(value: string) {
-  return value.replace(/\D/g, '').slice(0, CODE_LENGTH)
+// Фокус на первую ячейку кода (UPinInput хранит ссылки на поля в inputsRef).
+function focusCodeInput() {
+  codeInput.value?.inputsRef?.[0]?.$el?.focus()
 }
-
-// Автосабмит: как только в поле оказался полный 6-значный код.
-watch(codeValue, (value) => {
-  const normalized = normalizeCode(value)
-  if (normalized !== value) {
-    codeValue.value = normalized
-    return
-  }
-  if (normalized.length === CODE_LENGTH && !isLoggingIn.value) {
-    void submitCode()
-  }
-})
 
 async function requestCode() {
   if (!codeEmail.value || isSendingCode.value) return
@@ -175,7 +168,7 @@ async function requestCode() {
     })
     // Переключаемся на шаг с кодом и сразу ставим туда фокус.
     await nextTick()
-    codeInput.value?.inputRef?.focus()
+    focusCodeInput()
   } catch (e: any) {
     // Ошибка обрабатывается в useApi
   } finally {
@@ -189,7 +182,7 @@ async function requestCodeFor(account: FaceAccount) {
 
   selectedAccount.value = account
   codeEmail.value = account.email
-  codeValue.value = ''
+  codeDigits.value = []
   isCodeSent.value = false
   sendingAccountEmail.value = account.email
 
@@ -200,13 +193,14 @@ async function requestCodeFor(account: FaceAccount) {
   }
 }
 
-async function submitCode() {
-  if (codeValue.value.length !== CODE_LENGTH || isLoggingIn.value) return
+async function submitCode(digits?: number[]) {
+  const code = (digits ?? codeDigits.value).join('')
+  if (code.length !== CODE_LENGTH || isLoggingIn.value) return
   isLoggingIn.value = true
   try {
     await client(`${config.public.apiBase}/auth/login-with-code`, {
       method: 'POST',
-      body: { email: codeEmail.value, code: codeValue.value }
+      body: { email: codeEmail.value, code }
     })
 
     await refreshIdentity()
@@ -218,12 +212,7 @@ async function submitCode() {
     }
     toast.add({ title: t('login.success.title'), color: 'success' })
 
-    const target = (route.query.redirect as string) || '/'
-    if (!user.value?.email_verified_at) {
-      await navigateTo({ path: '/verify-email', query: { redirect: target } })
-    } else {
-      await navigateTo(target)
-    }
+    await navigateAfterLogin()
   } catch (e: any) {
     toast.add({
       title: t('login.fail.title'),
@@ -231,14 +220,14 @@ async function submitCode() {
       color: 'error'
     })
     // Код не подошёл — очищаем поле, чтобы можно было ввести его заново.
-    codeValue.value = ''
+    codeDigits.value = []
   } finally {
     isLoggingIn.value = false
   }
 
   // При успехе navigateTo уводит со страницы, а при ошибке возвращаем фокус в поле.
   await nextTick()
-  codeInput.value?.inputRef?.focus()
+  focusCodeInput()
 }
 </script>
 
@@ -404,16 +393,17 @@ async function submitCode() {
           :label="t('login.code.label')"
           name="code"
         >
-          <UInput
+          <UPinInput
             ref="codeInput"
-            v-model="codeValue"
-            :placeholder="t('login.code.placeholder')"
-            class="w-full text-center tracking-widest text-lg"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            :maxlength="CODE_LENGTH"
-            :loading="isLoggingIn"
+            v-model="codeDigits"
+            :length="CODE_LENGTH"
+            type="number"
+            otp
+            size="lg"
+            autofocus
+            class="w-full justify-center"
             :disabled="isLoggingIn"
+            @complete="submitCode"
           />
         </UFormField>
 
@@ -422,7 +412,7 @@ async function submitCode() {
           color="neutral"
           block
           :disabled="isLoggingIn"
-          @click="isCodeSent = false; codeValue = ''"
+          @click="isCodeSent = false; codeDigits = []"
         >
           {{ t('login.code.change_email') }}
         </UButton>

@@ -213,7 +213,9 @@ export default defineNuxtConfig({
       onLogout: '/login',
       onAuthOnly: '/login',
       onGuestOnly: '/',
-      keepRequestedRoute: true,
+      // После входа всегда ведём на корень проекта, даже если до этого
+      // пользователь открывал защищённую страницу.
+      keepRequestedRoute: false,
     },
     client: {
       initialRequest: true,
