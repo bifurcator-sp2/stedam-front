@@ -2,6 +2,7 @@
 import { getCurrentInstance } from 'vue'
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+type ResponseTypeOption = 'json' | 'text' | 'blob' | 'arrayBuffer' | 'stream'
 
 interface RequestOptions<B = any> {
   body?: B
@@ -10,6 +11,8 @@ interface RequestOptions<B = any> {
   params?: Record<string, any>
   signal?: AbortSignal
   silent?: boolean
+  /** Формат ответа (например, 'blob' для скачивания файлов) */
+  responseType?: ResponseTypeOption
   /** Принудительно обновить данные (игнорировать кэш) */
   refresh?: boolean
 }
@@ -171,6 +174,7 @@ export const useApi = () => {
       params,
       signal,
       silent = false,
+      responseType,
     } = options
 
     const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
@@ -190,6 +194,7 @@ export const useApi = () => {
         signal,
         credentials,
         headers: finalHeaders,
+        ...(responseType ? { responseType } : {}),
       })
     } catch (error: any) {
       // 409 + X-Redirect-To: уводим роутер на адрес из заголовка (без toast).

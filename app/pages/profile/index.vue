@@ -82,13 +82,13 @@ const links = computed(() => [
         <!-- Выход: выглядит как пункт левого меню основного layout -->
         <NuxtLink
           to="/logout"
-          class="flex items-center gap-3 px-3 py-2 rounded-md text-sm transition-colors text-default hover:bg-elevated"
+          class="flex items-center justify-center gap-3 px-3 py-2 rounded-md text-sm transition-colors text-default hover:bg-elevated"
         >
           <UIcon
             name="i-lucide-log-out"
             class="w-5 h-5 shrink-0"
           />
-          <span class="truncate flex-1">Выйти</span>
+          <span class="truncate">Выйти</span>
         </NuxtLink>
       </div>
     </div>

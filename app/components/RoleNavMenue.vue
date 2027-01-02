@@ -80,6 +80,7 @@ const navItemsShared: NavEntry[] = [
 const navItemsByRoles: Record<string, NavEntry[]> = {
   admin: [
     { label: 'Конструктор блоков', icon: 'i-lucide-blocks', to: '/construct' },
+    { label: 'Импорт курсов', icon: 'i-lucide-blocks', to: '/courses/import' },
   ],
 
   student: [
